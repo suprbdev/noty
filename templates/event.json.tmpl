@@ -1,0 +1,8 @@
+{
+  "source": {{ json .Vars.app_name }},
+  "host": {{ json .Hostname }},
+  "environment": {{ json .Vars.environment }},
+  "title": {{ json .Subject }},
+  "detail": {{ json .Message }},
+  "timestamp": {{ json (timefmt "2006-01-02T15:04:05Z07:00" .Now) }}
+}

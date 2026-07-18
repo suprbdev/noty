@@ -1,0 +1,247 @@
+// Package cli wires flags, stdin, config, templates, and providers together.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/suprbdev/noty/internal/config"
+	"github.com/suprbdev/noty/internal/provider"
+	"github.com/suprbdev/noty/internal/render"
+)
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// Run executes the CLI with the given arguments.
+func Run(args []string) error {
+	fs := flag.NewFlagSet("noty", flag.ContinueOnError)
+	fs.Usage = func() { usage(fs) }
+
+	var (
+		cfgPath  = fs.String("config", "", "config file path (env: NOTY_CONFIG; default: search noty.yaml, ~/.config/noty/config.yaml, /etc/noty/config.yaml)")
+		channels = fs.String("channel", "", "channel name(s) to send through, comma-separated (default: defaults.channel from config)")
+		message  = fs.String("message", "", "message text (default: read from stdin when piped)")
+		subject  = fs.String("subject", "", "subject override")
+		tmplPath = fs.String("template", "", "body template file override (relative to template_dir or absolute)")
+		timeout  = fs.Duration("timeout", 0, "send timeout (default: defaults.timeout from config, else 30s)")
+		dryRun   = fs.Bool("dry-run", false, "render everything and print what would be sent, without sending")
+		list     = fs.Bool("list", false, "list configured channels and exit")
+		verbose  = fs.Bool("verbose", false, "verbose output")
+		toFlags  multiFlag
+		varFlags multiFlag
+	)
+	fs.Var(&toFlags, "to", "recipient override (repeatable)")
+	fs.Var(&varFlags, "var", "template variable as key=value (repeatable)")
+
+	// Short aliases.
+	fs.StringVar(cfgPath, "c", *cfgPath, "alias for -config")
+	fs.StringVar(message, "m", *message, "alias for -message")
+	fs.StringVar(subject, "s", *subject, "alias for -subject")
+	fs.StringVar(tmplPath, "t", *tmplPath, "alias for -template")
+	fs.Var(&varFlags, "v", "alias for -var")
+
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	// --- Config ---
+	path := *cfgPath
+	if path == "" {
+		var err error
+		if path, err = config.Discover(); err != nil {
+			return err
+		}
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	if *verbose {
+		fmt.Fprintf(os.Stderr, "config: %s\n", cfg.Path)
+	}
+
+	if *list {
+		names := make([]string, 0, len(cfg.Channels))
+		for name := range cfg.Channels {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			def := ""
+			if name == cfg.Defaults.Channel {
+				def = " (default)"
+			}
+			fmt.Printf("%-20s type=%s%s\n", name, cfg.Channels[name].Type, def)
+		}
+		return nil
+	}
+
+	// --- Message input: flag > piped stdin ---
+	msgText := *message
+	if msgText == "" {
+		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) == 0 {
+			raw, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				return fmt.Errorf("read stdin: %w", err)
+			}
+			msgText = strings.TrimRight(string(raw), "\n")
+		}
+	}
+
+	// --- Channels ---
+	chNames := splitNonEmpty(*channels)
+	if len(chNames) == 0 {
+		if cfg.Defaults.Channel == "" {
+			return fmt.Errorf("no channel specified: pass --channel or set defaults.channel in %s", cfg.Path)
+		}
+		chNames = []string{cfg.Defaults.Channel}
+	}
+
+	// --- Timeout ---
+	to := *timeout
+	if to == 0 {
+		to = 30 * time.Second
+		if cfg.Defaults.Timeout != "" {
+			d, err := time.ParseDuration(cfg.Defaults.Timeout)
+			if err != nil {
+				return fmt.Errorf("defaults.timeout: %w", err)
+			}
+			to = d
+		}
+	}
+
+	// --- Flag vars ---
+	flagVars := map[string]string{}
+	for _, kv := range varFlags {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			return fmt.Errorf("invalid --var %q: expected key=value", kv)
+		}
+		flagVars[k] = v
+	}
+
+	hostname, _ := os.Hostname()
+	renderer := &render.Renderer{TemplateDir: cfg.TemplateDir}
+
+	var failed []string
+	for _, name := range chNames {
+		ch, ok := cfg.Channels[name]
+		if !ok {
+			return fmt.Errorf("unknown channel %q (run --list to see channels)", name)
+		}
+
+		// Merge vars: global < channel < flags.
+		vars := map[string]string{}
+		for k, v := range cfg.Vars {
+			vars[k] = v
+		}
+		for k, v := range ch.Common.Vars {
+			vars[k] = v
+		}
+		for k, v := range flagVars {
+			vars[k] = v
+		}
+
+		data := render.Data{
+			Message:  msgText,
+			To:       toFlags,
+			Channel:  name,
+			Vars:     vars,
+			Now:      time.Now(),
+			Hostname: hostname,
+		}
+
+		// Subject: flag > channel template/inline > defaults.subject.
+		subj := *subject
+		if subj == "" {
+			inline := ch.Common.Subject
+			if ch.Common.SubjectTemplate == "" && inline == "" {
+				inline = cfg.Defaults.Subject // defaults.subject is a template too
+			}
+			subj, err = renderer.Resolve(ch.Common.SubjectTemplate, inline, "", data)
+			if err != nil {
+				return fmt.Errorf("channel %q subject: %w", name, err)
+			}
+		}
+		data.Subject = subj
+
+		// Body: --template flag > channel body_template > channel inline body > raw message.
+		bodyTmpl := *tmplPath
+		if bodyTmpl == "" {
+			bodyTmpl = ch.Common.BodyTemplate
+		}
+		body, err := renderer.Resolve(bodyTmpl, ch.Common.Body, msgText, data)
+		if err != nil {
+			return fmt.Errorf("channel %q body: %w", name, err)
+		}
+
+		sender, err := provider.New(ch.Type, ch.Raw, renderer)
+		if err != nil {
+			return fmt.Errorf("channel %q: %w", name, err)
+		}
+
+		msg := provider.Message{Subject: subj, Body: body, To: toFlags, Data: data}
+
+		if *dryRun {
+			fmt.Printf("[dry-run] channel %q:\n  %s\n", name, sender.Describe(msg))
+			continue
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), to)
+		err = sender.Send(ctx, msg)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "channel %q: %v\n", name, err)
+			failed = append(failed, name)
+			continue
+		}
+		if *verbose {
+			fmt.Fprintf(os.Stderr, "channel %q: sent\n", name)
+		}
+	}
+
+	if len(failed) > 0 {
+		return fmt.Errorf("failed channels: %v", failed)
+	}
+	return nil
+}
+
+func splitNonEmpty(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func usage(fs *flag.FlagSet) {
+	fmt.Fprintf(fs.Output(), `noty — config-driven notification sender
+
+Usage:
+  noty [flags]
+  echo "message" | noty --channel slack
+  noty -m "disk full" --channel email,slack --var severity=high
+
+Message input priority: --message flag, then piped stdin.
+Body priority: --template flag, then channel body_template, then inline body, then raw message.
+
+Flags:
+`)
+	fs.PrintDefaults()
+	fmt.Fprintf(fs.Output(), "\nProvider types available: %v\n", provider.Types())
+}

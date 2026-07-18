@@ -1,0 +1,104 @@
+# noty example configuration
+#
+# Secrets: use ${ENV_VAR} anywhere; ${ENV_VAR:-fallback} allows a default.
+# Loading fails loudly if a referenced variable is unset and has no default.
+# Use $$ for a literal dollar sign.
+
+defaults:
+  channel: slack          # used when --channel is not passed
+  subject: "Notification from {{ .Hostname }}"
+  timeout: 30s
+
+# Global template variables, available as {{ .Vars.key }} in every template.
+vars:
+  app_name: my-app
+  environment: ${APP_ENV:-production}
+
+# Relative template paths resolve against this directory
+# (itself relative to this config file). Default: the config file's directory.
+template_dir: templates
+
+channels:
+  # ---- Email via SMTP (works with SES, SendGrid, Mailgun SMTP endpoints too)
+  email:
+    type: smtp
+    host: smtp.example.com
+    port: 587
+    tls: starttls                  # starttls | tls | none
+    username: ${SMTP_USER}
+    password: ${SMTP_PASS}
+    from: "alerts@example.com"
+    to: [ops@example.com]          # overridable with --to
+    html: true
+    subject: "[{{ .Vars.environment }}] {{ .Vars.app_name }}: {{ .Subject }}"
+    body_template: email.html.tmpl
+
+  # ---- Slack incoming webhook
+  slack:
+    type: http
+    url: https://hooks.slack.com/services/${SLACK_WEBHOOK_PATH}
+    body_template: slack.json.tmpl
+
+  # ---- Discord webhook (inline body instead of a file)
+  discord:
+    type: http
+    url: ${DISCORD_WEBHOOK_URL}
+    body: '{"content": {{ json .Message }}}'
+    expect_status: [200, 204]
+
+  # ---- SMS via Twilio's REST API (form-encoded)
+  sms:
+    type: http
+    url: https://api.twilio.com/2010-04-01/Accounts/${TWILIO_ACCOUNT_SID}/Messages.json
+    basic_auth:
+      username: ${TWILIO_ACCOUNT_SID}
+      password: ${TWILIO_AUTH_TOKEN}
+    form:
+      From: "+15550001111"
+      To: '{{ index .To 0 }}'                # pass the number with --to +1555...
+      Body: '{{ truncate 160 .Message }}'
+
+  # ---- Push via Pushover
+  push:
+    type: http
+    url: https://api.pushover.net/1/messages.json
+    form:
+      token: ${PUSHOVER_APP_TOKEN}
+      user: ${PUSHOVER_USER_KEY}
+      title: '{{ .Subject }}'
+      message: '{{ .Message }}'
+
+  # ---- Push via ntfy (topic as a var: --var topic=mytopic)
+  ntfy:
+    type: http
+    url: https://ntfy.sh/{{ .Vars.topic }}
+    method: POST
+    headers:
+      Title: '{{ .Subject }}'
+      Authorization: "Bearer ${NTFY_TOKEN:-}"
+
+  # ---- Generic API call / webhook with auth header
+  api:
+    type: http
+    url: https://api.example.com/v1/events
+    method: POST
+    headers:
+      Authorization: "Bearer ${API_TOKEN}"
+    body_template: event.json.tmpl
+    expect_status: [200, 201, 202]
+
+  # ---- Anything else: shell out (vendor CLIs, signal-cli, custom scripts).
+  #      Body is piped to stdin; args are templates.
+  sns:
+    type: exec
+    command: aws
+    args:
+      - sns
+      - publish
+      - --topic-arn
+      - ${SNS_TOPIC_ARN}
+      - --subject
+      - '{{ .Subject }}'
+      - --message
+      - '{{ .Message }}'
+    stdin_body: false

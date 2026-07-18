@@ -1,0 +1,137 @@
+# noty
+
+A single-binary, config-driven notification CLI. One tool, any channel:
+email (SMTP and SMTP-compatible providers), Slack/Discord/Teams webhooks,
+SMS gateways, push services, arbitrary API calls, and anything else via a
+local command escape hatch.
+
+```
+echo "deploy finished" | noty --channel slack
+noty -m "disk 92% full" --channel email,sms --to +15551234567
+noty -m "release v2.4" --var environment=prod --dry-run
+```
+
+## Install
+
+```
+go install github.com/suprbdev/noty@latest
+```
+
+or from a checkout:
+
+```
+go build -o noty .
+```
+
+## Design
+
+- **YAML config** defines named *channels*. Each channel has a `type`
+  (the connection/provider) plus provider-specific settings.
+- **Three provider types cover everything:**
+  - `smtp` — email, including SES/SendGrid/Mailgun/Postmark SMTP endpoints.
+  - `http` — webhooks, REST APIs, SMS gateways (Twilio-style form posts),
+    push services (Pushover, ntfy, Gotify), PagerDuty, etc. URL, headers,
+    form fields, and body are all templates.
+  - `exec` — escape hatch: run any local command (vendor CLIs like
+    `aws sns publish`, `signal-cli`, custom scripts). Body is piped to
+    stdin, args are templates.
+- **Secrets stay in the environment.** Use `${VAR}` anywhere in the config;
+  loading fails loudly if a variable is unset. `${VAR:-default}` allows a
+  fallback, `$$` escapes a literal dollar.
+- **Templates live outside the binary** as plain files (Go `text/template`
+  syntax), resolved relative to `template_dir`, or inline in the config.
+
+## Config resolution
+
+`--config PATH` → `$NOTY_CONFIG` → `./noty.yaml` →
+`~/.config/noty/config.yaml` → `/etc/noty/config.yaml`
+
+See `noty.example.yaml` for a full example with eight channels.
+
+## Message and template resolution
+
+Message text: `--message` flag, else piped stdin.
+
+Body: `--template FILE` flag → channel `body_template` (file) → channel
+`body` (inline) → raw message text.
+
+Subject: `--subject` flag → channel `subject_template` / `subject` →
+`defaults.subject` (also a template).
+
+Template variables merge in order: global `vars` → channel `vars` →
+`--var key=value` flags (repeatable, later wins).
+
+### Template data
+
+| Field | Meaning |
+|---|---|
+| `{{ .Message }}` | raw message text |
+| `{{ .Subject }}` | resolved subject |
+| `{{ .To }}` | recipients from `--to` (`{{ index .To 0 }}` for the first) |
+| `{{ .Channel }}` | channel name |
+| `{{ .Vars.key }}` | merged variables |
+| `{{ .Now }}` | send time (`{{ timefmt "15:04" .Now }}`) |
+| `{{ .Hostname }}` | sending host |
+
+Functions: `json` (safe JSON encoding — always use it when building JSON
+payloads), `upper`, `lower`, `trim`, `replace`, `join`, `split`, `default`,
+`urlquery`, `truncate`, `timefmt`, `env`.
+
+## Flags
+
+```
+-c, --config     config file path
+    --channel    channel name(s), comma-separated for fan-out
+-m, --message    message text (else stdin)
+-s, --subject    subject override
+-t, --template   body template file override
+    --to         recipient override (repeatable)
+-v, --var        key=value template variable (repeatable)
+    --timeout    per-send timeout (default 30s or defaults.timeout)
+    --dry-run    render and print what would be sent (secrets redacted)
+    --list       list configured channels
+    --verbose    verbose output
+```
+
+Exit code is non-zero if any channel fails; failures on one channel don't
+stop the others.
+
+## Adding a provider type
+
+Implement the `Sender` interface and register a factory — nothing else
+changes:
+
+```go
+// internal/provider/carrierpigeon.go
+func init() {
+    Register("pigeon", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
+        var cfg pigeonConfig
+        if err := node.Decode(&cfg); err != nil { return nil, err }
+        return &pigeonSender{cfg}, nil
+    })
+}
+```
+
+Each provider decodes its own YAML from the channel node, so new settings
+never touch the core config code.
+
+## Examples
+
+```bash
+# Pipe a log tail to the default channel
+tail -20 app.log | noty -s "app errors"
+
+# SMS a specific number (Twilio-style channel)
+noty --channel sms --to +15551234567 -m "Server db-1 unreachable"
+
+# ntfy push to a topic chosen at send time
+noty --channel ntfy --var topic=alerts -m "backup done"
+
+# Fan out to email + Slack with a custom template and staging vars
+noty --channel email,slack -t incident.tmpl \
+  --var environment=staging --var severity=high \
+  -m "Elevated 5xx rate on api-gateway"
+
+# Preview exactly what would be sent (auth headers redacted)
+noty --channel api -m test --dry-run
+```

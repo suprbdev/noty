@@ -1,0 +1,192 @@
+package provider
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/suprbdev/noty/internal/render"
+	"gopkg.in/yaml.v3"
+)
+
+// httpConfig is a generic HTTP sender. It covers webhooks (Slack, Discord,
+// Teams), REST APIs, SMS gateways (Twilio, Vonage), push services
+// (Pushover, ntfy, Gotify, FCM legacy), PagerDuty events — anything that is
+// "send an HTTP request with a payload".
+//
+// The url, headers, and body/body_template are all templates, so recipient
+// numbers, tokens-by-var, and message content can be interpolated anywhere.
+type httpConfig struct {
+	URL     string            `yaml:"url"`
+	Method  string            `yaml:"method"`
+	Headers map[string]string `yaml:"headers"`
+	// Form, if set, is url-encoded as the request body (values are templates).
+	// Mutually exclusive with body/body_template.
+	Form      map[string]string `yaml:"form"`
+	BasicAuth *struct {
+		Username string `yaml:"username"`
+		Password string `yaml:"password"`
+	} `yaml:"basic_auth"`
+	// ExpectStatus lists acceptable response codes. Default: any 2xx.
+	ExpectStatus []int `yaml:"expect_status"`
+	// InsecureSkipVerify disables TLS verification. Testing only.
+	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
+
+	// Common fields also live in the node; body/body_template are read by
+	// the core and arrive rendered in Message.Body.
+}
+
+type httpSender struct {
+	cfg httpConfig
+	r   *render.Renderer
+}
+
+func init() {
+	Register("http", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
+		var cfg httpConfig
+		if err := node.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("http config: %w", err)
+		}
+		if cfg.URL == "" {
+			return nil, fmt.Errorf("http: 'url' is required")
+		}
+		if cfg.Method == "" {
+			cfg.Method = http.MethodPost
+		}
+		return &httpSender{cfg: cfg, r: r}, nil
+	})
+}
+
+func (h *httpSender) build(msg Message) (*http.Request, string, error) {
+	u, err := h.r.RenderString("url", h.cfg.URL, msg.Data)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var body string
+	headers := map[string]string{}
+	if len(h.cfg.Form) > 0 {
+		keys := make([]string, 0, len(h.cfg.Form))
+		for k := range h.cfg.Form {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			rv, err := h.r.RenderString("form."+k, h.cfg.Form[k], msg.Data)
+			if err != nil {
+				return nil, "", err
+			}
+			pairs = append(pairs, urlEncode(k)+"="+urlEncode(rv))
+		}
+		body = strings.Join(pairs, "&")
+		headers["Content-Type"] = "application/x-www-form-urlencoded"
+	} else {
+		body = msg.Body
+	}
+
+	req, err := http.NewRequest(strings.ToUpper(h.cfg.Method), u, strings.NewReader(body))
+	if err != nil {
+		return nil, "", err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	for k, v := range h.cfg.Headers {
+		rv, err := h.r.RenderString("header."+k, v, msg.Data)
+		if err != nil {
+			return nil, "", err
+		}
+		req.Header.Set(k, rv)
+	}
+	if req.Header.Get("Content-Type") == "" && looksLikeJSON(body) {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if h.cfg.BasicAuth != nil {
+		req.SetBasicAuth(h.cfg.BasicAuth.Username, h.cfg.BasicAuth.Password)
+	}
+	return req, body, nil
+}
+
+func (h *httpSender) Describe(msg Message) string {
+	req, body, err := h.build(msg)
+	if err != nil {
+		return fmt.Sprintf("http (error building request: %v)", err)
+	}
+	var hdrs []string
+	for k := range req.Header {
+		v := req.Header.Get(k)
+		if strings.EqualFold(k, "Authorization") || strings.Contains(strings.ToLower(k), "key") || strings.Contains(strings.ToLower(k), "token") {
+			v = "********"
+		}
+		hdrs = append(hdrs, k+": "+v)
+	}
+	return fmt.Sprintf("%s %s\n  headers: %s\n  body: %s",
+		req.Method, req.URL.Redacted(), strings.Join(hdrs, "; "), truncate(body, 500))
+}
+
+func (h *httpSender) Send(ctx context.Context, msg Message) error {
+	req, _, err := h.build(msg)
+	if err != nil {
+		return fmt.Errorf("http: %w", err)
+	}
+	req = req.WithContext(ctx)
+
+	client := &http.Client{}
+	if h.cfg.InsecureSkipVerify {
+		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("http request: %w", err)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+
+	ok := false
+	if len(h.cfg.ExpectStatus) == 0 {
+		ok = resp.StatusCode >= 200 && resp.StatusCode < 300
+	} else {
+		for _, s := range h.cfg.ExpectStatus {
+			if resp.StatusCode == s {
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return fmt.Errorf("http: unexpected status %d: %s", resp.StatusCode, truncate(string(respBody), 300))
+	}
+	return nil
+}
+
+func urlEncode(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~':
+			b.WriteByte(c)
+		case c == ' ':
+			b.WriteByte('+')
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+func looksLikeJSON(s string) bool {
+	t := strings.TrimSpace(s)
+	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
+}

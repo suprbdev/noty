@@ -1,0 +1,15 @@
+{
+  "text": {{ json (printf "*%s*\n%s" .Subject .Message) }},
+  "blocks": [
+    {
+      "type": "section",
+      "text": { "type": "mrkdwn", "text": {{ json (printf "*%s*\n%s" .Subject .Message) }} }
+    },
+    {
+      "type": "context",
+      "elements": [
+        { "type": "mrkdwn", "text": {{ json (printf "%s • %s • %s" .Vars.app_name .Hostname (timefmt "2006-01-02 15:04:05 MST" .Now)) }} }
+      ]
+    }
+  ]
+}
