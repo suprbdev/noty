@@ -3,51 +3,75 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-func TestExpandEnv(t *testing.T) {
+func TestExpandString(t *testing.T) {
 	t.Setenv("NOTY_TEST_SET", "hello")
-	os.Unsetenv("NOTY_TEST_UNSET")
 
 	cases := []struct {
 		name    string
 		in      string
 		want    string
-		wantErr string
+		missing []string
 	}{
-		{name: "set variable", in: "value: ${NOTY_TEST_SET}", want: "value: hello"},
-		{name: "unset with default", in: "value: ${NOTY_TEST_UNSET:-fallback}", want: "value: fallback"},
-		{name: "set variable ignores default", in: "value: ${NOTY_TEST_SET:-fallback}", want: "value: hello"},
-		{name: "empty default", in: "value: ${NOTY_TEST_UNSET:-}", want: "value: "},
-		{name: "unset without default errors", in: "value: ${NOTY_TEST_UNSET}", wantErr: "NOTY_TEST_UNSET"},
-		{name: "escaped dollar", in: "value: $$NOT_A_VAR", want: "value: $NOT_A_VAR"},
-		{name: "escaped expansion", in: "value: $${NOTY_TEST_SET}", want: "value: ${NOTY_TEST_SET}"},
-		{name: "full-line comment untouched", in: "# uses ${NOTY_TEST_UNSET}", want: "# uses ${NOTY_TEST_UNSET}"},
-		{name: "indented comment untouched", in: "  # ${NOTY_TEST_UNSET}", want: "  # ${NOTY_TEST_UNSET}"},
-		{name: "multiple variables", in: "a: ${NOTY_TEST_SET} b: ${NOTY_TEST_SET}", want: "a: hello b: hello"},
-		{name: "no variables", in: "plain: text", want: "plain: text"},
+		{name: "set variable", in: "${NOTY_TEST_SET}", want: "hello"},
+		{name: "unset with default", in: "${NOTY_TEST_UNSET:-fallback}", want: "fallback"},
+		{name: "set variable ignores default", in: "${NOTY_TEST_SET:-fallback}", want: "hello"},
+		{name: "empty default", in: "${NOTY_TEST_UNSET:-}", want: ""},
+		{name: "unset without default", in: "${NOTY_TEST_UNSET}", want: "${NOTY_TEST_UNSET}", missing: []string{"NOTY_TEST_UNSET"}},
+		{name: "unset reported once", in: "${NOTY_TEST_UNSET}${NOTY_TEST_UNSET}", want: "${NOTY_TEST_UNSET}${NOTY_TEST_UNSET}", missing: []string{"NOTY_TEST_UNSET"}},
+		{name: "escaped dollar", in: "$$NOT_A_VAR", want: "$NOT_A_VAR"},
+		{name: "escaped expansion", in: "$${NOTY_TEST_SET}", want: "${NOTY_TEST_SET}"},
+		{name: "multiple variables", in: "a ${NOTY_TEST_SET} b ${NOTY_TEST_SET}", want: "a hello b hello"},
+		{name: "template variable untouched", in: "{{ $x := .Message }}", want: "{{ $x := .Message }}"},
+		{name: "no variables", in: "plain text", want: "plain text"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := ExpandEnv([]byte(tc.in))
-			if tc.wantErr != "" {
-				if err == nil {
-					t.Fatalf("expected error containing %q, got output %q", tc.wantErr, out)
-				}
-				if !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("error %q does not mention %q", err, tc.wantErr)
-				}
-				return
+			var missing []string
+			if got := expandString(tc.in, &missing); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
 			}
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-			if string(out) != tc.want {
-				t.Fatalf("got %q, want %q", out, tc.want)
+			if !reflect.DeepEqual(missing, tc.missing) {
+				t.Errorf("missing = %v, want %v", missing, tc.missing)
 			}
 		})
+	}
+}
+
+func TestLoadEnvValuesAreNotParsedAsYAML(t *testing.T) {
+	secret := `abc #123: x "y' &z *w`
+	t.Setenv("NOTY_TEST_SECRET", secret)
+	t.Setenv("NOTY_TEST_PORT", "2525")
+	path := writeConfig(t, `
+# comments may reference ${NOTY_TEST_DEFINITELY_UNSET}
+channels:
+  c:
+    type: smtp  # or ${NOTY_TEST_DEFINITELY_UNSET}
+    plain: ${NOTY_TEST_SECRET}
+    quoted: "${NOTY_TEST_SECRET}"
+    port: ${NOTY_TEST_PORT}
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Plain  string `yaml:"plain"`
+		Quoted string `yaml:"quoted"`
+		Port   int    `yaml:"port"`
+	}
+	if err := cfg.Channels["c"].Raw.Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Plain != secret || got.Quoted != secret {
+		t.Errorf("plain = %q, quoted = %q, want %q", got.Plain, got.Quoted, secret)
+	}
+	if got.Port != 2525 {
+		t.Errorf("port = %d, want 2525 (plain scalars must keep resolving as YAML types)", got.Port)
 	}
 }
 
@@ -133,6 +157,7 @@ func TestLoadErrors(t *testing.T) {
 		{"no channels", "defaults:\n  channel: x\n", "no channels"},
 		{"invalid yaml", "channels: [::", ""},
 		{"unset env var", "channels:\n  c:\n    type: http\n    url: ${NOTY_TEST_DEFINITELY_UNSET}\n", "NOTY_TEST_DEFINITELY_UNSET"},
+		{"empty file", "", "no channels"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
