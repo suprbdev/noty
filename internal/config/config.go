@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -71,6 +72,57 @@ func (c *Channel) UnmarshalYAML(node *yaml.Node) error {
 	c.Type = common.Type
 	c.Common = common
 	c.Raw = node
+	return nil
+}
+
+// UnmarshalYAML rejects unknown top-level keys.
+func (c *Config) UnmarshalYAML(node *yaml.Node) error {
+	type plain Config
+	if err := CheckKeys(node, plain{}); err != nil {
+		return err
+	}
+	return node.Decode((*plain)(c))
+}
+
+// UnmarshalYAML rejects unknown keys under defaults.
+func (d *Defaults) UnmarshalYAML(node *yaml.Node) error {
+	type plain Defaults
+	if err := CheckKeys(node, plain{}); err != nil {
+		return err
+	}
+	return node.Decode((*plain)(d))
+}
+
+// CheckKeys returns an error naming the first key of the mapping node that
+// is not a yaml field of any of the given structs (values or pointers), so
+// typos fail loudly instead of being silently ignored. Non-mapping nodes are
+// left for Decode to report.
+func CheckKeys(node *yaml.Node, structs ...any) error {
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, v := range structs {
+		t := reflect.TypeOf(v)
+		if t.Kind() == reflect.Pointer {
+			t = t.Elem()
+		}
+		for i := 0; i < t.NumField(); i++ {
+			name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+			if name == "-" {
+				continue
+			}
+			if name == "" {
+				name = strings.ToLower(t.Field(i).Name)
+			}
+			known[name] = true
+		}
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if k := node.Content[i]; !known[k.Value] {
+			return fmt.Errorf("line %d: unknown field %q", k.Line, k.Value)
+		}
+	}
 	return nil
 }
 

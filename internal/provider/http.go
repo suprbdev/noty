@@ -50,8 +50,8 @@ type httpSender struct {
 func init() {
 	Register("http", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
 		var cfg httpConfig
-		if err := node.Decode(&cfg); err != nil {
-			return nil, fmt.Errorf("http config: %w", err)
+		if err := Decode(node, "http", &cfg); err != nil {
+			return nil, err
 		}
 		if cfg.URL == "" {
 			return nil, fmt.Errorf("http: 'url' is required")
