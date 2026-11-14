@@ -2,10 +2,12 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/suprbdev/noty/internal/render"
 	"go.yaml.in/yaml/v3"
@@ -23,6 +25,10 @@ type execConfig struct {
 	// StdinBody controls whether the body is written to stdin (default true).
 	StdinBody *bool `yaml:"stdin_body"`
 }
+
+// execWaitDelay bounds how long Send waits for output pipes after the
+// command exits or is killed; background grandchildren can hold them open.
+const execWaitDelay = time.Second
 
 type execSender struct {
 	cfg execConfig
@@ -68,6 +74,7 @@ func (e *execSender) Send(ctx context.Context, msg Message) error {
 		return fmt.Errorf("exec: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, e.cfg.Command, args...)
+	cmd.WaitDelay = execWaitDelay
 	cmd.Env = os.Environ()
 	for k, v := range e.cfg.Env {
 		rv, err := e.r.RenderString("env."+k, v, msg.Data)
@@ -80,6 +87,9 @@ func (e *execSender) Send(ctx context.Context, msg Message) error {
 		cmd.Stdin = strings.NewReader(msg.Body)
 	}
 	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
 	if err != nil {
 		return fmt.Errorf("exec %s: %w: %s", e.cfg.Command, err, truncate(string(out), 300))
 	}
