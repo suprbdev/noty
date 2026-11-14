@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/suprbdev/noty/internal/render"
 	"gopkg.in/yaml.v3"
@@ -61,6 +63,24 @@ func init() {
 	})
 }
 
+// form renders the configured form fields.
+func (h *httpSender) form(msg Message) (url.Values, error) {
+	keys := make([]string, 0, len(h.cfg.Form))
+	for k := range h.cfg.Form {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	vals := url.Values{}
+	for _, k := range keys {
+		rv, err := h.r.RenderString("form."+k, h.cfg.Form[k], msg.Data)
+		if err != nil {
+			return nil, err
+		}
+		vals.Set(k, rv)
+	}
+	return vals, nil
+}
+
 func (h *httpSender) build(msg Message) (*http.Request, string, error) {
 	u, err := h.r.RenderString("url", h.cfg.URL, msg.Data)
 	if err != nil {
@@ -70,20 +90,11 @@ func (h *httpSender) build(msg Message) (*http.Request, string, error) {
 	var body string
 	headers := map[string]string{}
 	if len(h.cfg.Form) > 0 {
-		keys := make([]string, 0, len(h.cfg.Form))
-		for k := range h.cfg.Form {
-			keys = append(keys, k)
+		vals, err := h.form(msg)
+		if err != nil {
+			return nil, "", err
 		}
-		sort.Strings(keys)
-		pairs := make([]string, 0, len(keys))
-		for _, k := range keys {
-			rv, err := h.r.RenderString("form."+k, h.cfg.Form[k], msg.Data)
-			if err != nil {
-				return nil, "", err
-			}
-			pairs = append(pairs, urlEncode(k)+"="+urlEncode(rv))
-		}
-		body = strings.Join(pairs, "&")
+		body = vals.Encode()
 		headers["Content-Type"] = "application/x-www-form-urlencoded"
 	} else {
 		body = msg.Body
@@ -112,21 +123,68 @@ func (h *httpSender) build(msg Message) (*http.Request, string, error) {
 	return req, body, nil
 }
 
+const redacted = "REDACTED"
+
+// sensitive reports whether a header, query, or form field name looks like
+// it carries a credential.
+func sensitive(name string) bool {
+	n := strings.ToLower(name)
+	for _, s := range []string{"auth", "key", "token", "secret", "password"} {
+		if strings.Contains(n, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactValues(vals url.Values) url.Values {
+	out := url.Values{}
+	for k, v := range vals {
+		if sensitive(k) {
+			v = []string{redacted}
+		}
+		out[k] = v
+	}
+	return out
+}
+
 func (h *httpSender) Describe(msg Message) string {
 	req, body, err := h.build(msg)
 	if err != nil {
 		return fmt.Sprintf("http (error building request: %v)", err)
 	}
-	var hdrs []string
+	if len(h.cfg.Form) > 0 {
+		vals, _ := h.form(msg)
+		body = redactValues(vals).Encode()
+	}
+	u := *req.URL
+	if u.RawQuery != "" {
+		u.RawQuery = redactValues(u.Query()).Encode()
+	}
+	names := make([]string, 0, len(req.Header))
 	for k := range req.Header {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	hdrs := make([]string, len(names))
+	for i, k := range names {
 		v := req.Header.Get(k)
-		if strings.EqualFold(k, "Authorization") || strings.Contains(strings.ToLower(k), "key") || strings.Contains(strings.ToLower(k), "token") {
-			v = "********"
+		if sensitive(k) {
+			v = redacted
 		}
-		hdrs = append(hdrs, k+": "+v)
+		hdrs[i] = k + ": " + v
 	}
 	return fmt.Sprintf("%s %s\n  headers: %s\n  body: %s",
-		req.Method, req.URL.Redacted(), strings.Join(hdrs, "; "), truncate(body, 500))
+		req.Method, u.Redacted(), strings.Join(hdrs, "; "), truncate(body, 500))
+}
+
+func (h *httpSender) client() *http.Client {
+	if !h.cfg.InsecureSkipVerify {
+		return http.DefaultClient
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	return &http.Client{Transport: tr}
 }
 
 func (h *httpSender) Send(ctx context.Context, msg Message) error {
@@ -136,11 +194,7 @@ func (h *httpSender) Send(ctx context.Context, msg Message) error {
 	}
 	req = req.WithContext(ctx)
 
-	client := &http.Client{}
-	if h.cfg.InsecureSkipVerify {
-		client.Transport = &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}
-	}
-	resp, err := client.Do(req)
+	resp, err := h.client().Do(req)
 	if err != nil {
 		return fmt.Errorf("http request: %w", err)
 	}
@@ -164,29 +218,18 @@ func (h *httpSender) Send(ctx context.Context, msg Message) error {
 	return nil
 }
 
-func urlEncode(s string) string {
-	var b strings.Builder
-	for _, c := range []byte(s) {
-		switch {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-', c == '_', c == '.', c == '~':
-			b.WriteByte(c)
-		case c == ' ':
-			b.WriteByte('+')
-		default:
-			fmt.Fprintf(&b, "%%%02X", c)
-		}
-	}
-	return b.String()
-}
-
 func looksLikeJSON(s string) bool {
 	t := strings.TrimSpace(s)
 	return strings.HasPrefix(t, "{") || strings.HasPrefix(t, "[")
 }
 
+// truncate shortens s to at most n bytes without splitting a UTF-8 sequence.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n] + "…"
 }

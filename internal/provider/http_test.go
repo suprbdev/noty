@@ -221,18 +221,57 @@ headers:
 	}
 }
 
-func TestURLEncode(t *testing.T) {
-	cases := map[string]string{
-		"abc-XYZ_0.~": "abc-XYZ_0.~",
-		"a b":         "a+b",
-		"+1555":       "%2B1555",
-		"a&b=c":       "a%26b%3Dc",
-		"héllo":       "h%C3%A9llo",
+func TestHTTPDescribeRedactsFormAndQuery(t *testing.T) {
+	cfg := `
+type: http
+url: https://example.com/hook?api_key=qsecret&channel=ops
+form:
+  token: formsecret
+  message: "{{ .Message }}"
+`
+	s, err := New("http", chanNode(t, cfg), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for in, want := range cases {
-		if got := urlEncode(in); got != want {
-			t.Errorf("urlEncode(%q) = %q, want %q", in, got, want)
+	out := s.Describe(testMsg("body"))
+	if strings.Contains(out, "qsecret") || strings.Contains(out, "formsecret") {
+		t.Errorf("secrets leaked in dry-run output:\n%s", out)
+	}
+	for _, want := range []string{"channel=ops", "message=hello", "token=REDACTED"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("dry-run output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestHTTPDescribeHeaderOrder(t *testing.T) {
+	cfg := "type: http\nurl: https://example.com\nheaders:\n  X-C: c\n  X-A: a\n  X-B: b\n"
+	s, err := New("http", chanNode(t, cfg), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := s.Describe(testMsg("plain")); !strings.Contains(out, "headers: X-A: a; X-B: b; X-C: c") {
+		t.Errorf("headers not sorted:\n%s", out)
+	}
+}
+
+func TestHTTPInsecureKeepsProxy(t *testing.T) {
+	s, err := New("http", chanNode(t, "type: http\nurl: https://example.com\ninsecure_skip_verify: true"), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := s.(*httpSender).client().Transport.(*http.Transport)
+	if !ok || tr.Proxy == nil || !tr.TLSClientConfig.InsecureSkipVerify {
+		t.Errorf("insecure transport must keep proxy support and skip verification: %+v", tr)
+	}
+}
+
+func TestTruncateRuneSafe(t *testing.T) {
+	if got := truncate("héllo", 2); got != "h…" {
+		t.Errorf("truncate split a rune: %q", got)
+	}
+	if got := truncate("short", 10); got != "short" {
+		t.Errorf("truncate changed a short string: %q", got)
 	}
 }
 
