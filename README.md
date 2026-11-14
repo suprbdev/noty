@@ -38,8 +38,10 @@ go build -o noty .
 - **Secrets stay in the environment.** Use `${VAR}` anywhere in the config;
   loading fails loudly if a variable is unset. `${VAR:-default}` allows a
   fallback, `$$` escapes a literal dollar. `--dry-run` output and error
-  messages show every value taken from the environment as `${VAR}`, and
-  header/query/form fields named like credentials as `REDACTED`.
+  messages show values substituted via `${VAR}` (4+ bytes, raw or
+  URL-escaped) as `${VAR}`, and header/query/form fields named like
+  credentials as `REDACTED`. Values read with the `env` template function
+  are not masked.
 - **Templates live outside the binary** as plain files (Go `text/template`
   syntax), resolved relative to `template_dir`, or inline in the config.
 
@@ -116,12 +118,13 @@ order. Exit code is non-zero if any channel fails; failures on one channel
 don't stop the others.
 
 `retries` (under `defaults` or per channel; `--retries` overrides both,
-default 0) retries failures where nothing was delivered: connection
-failures, HTTP 429/502/503/504 and SMTP 4xx replies. Timeouts after a request
-was sent, HTTP 500 and exec failures are never retried, so a retry cannot
-duplicate a notification. Backoff doubles from 1s up to 30s, and each
-attempt gets the full timeout. Cross-host HTTP redirects are refused, since
-they would forward headers and the body to another server.
+default 0) retries failures that normally mean nothing was delivered:
+connection failures, HTTP 429/502/503/504 and SMTP 4xx replies. Timeouts
+after a request was sent, HTTP 500 and exec failures are never retried,
+since the notification may already have gone out. Backoff doubles from 1s
+up to 30s, and each attempt gets the full timeout. HTTP redirects to another
+host or from https to http are refused, since they would forward headers
+and the body.
 
 ## Adding a provider type
 

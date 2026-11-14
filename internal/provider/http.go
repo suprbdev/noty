@@ -131,7 +131,7 @@ const redacted = "REDACTED"
 // it carries a credential.
 func sensitive(name string) bool {
 	n := strings.ToLower(name)
-	for _, s := range []string{"auth", "key", "token", "secret", "password"} {
+	for _, s := range []string{"auth", "key", "token", "secret", "pass", "cookie", "session", "signature", "credential"} {
 		if strings.Contains(n, s) {
 			return true
 		}
@@ -150,10 +150,10 @@ func redactValues(vals url.Values) url.Values {
 	return out
 }
 
-func (h *httpSender) Describe(msg Message) string {
+func (h *httpSender) Describe(msg Message) (string, error) {
 	req, body, err := h.build(msg)
 	if err != nil {
-		return fmt.Sprintf("http (error building request: %v)", err)
+		return "", fmt.Errorf("http: %w", err)
 	}
 	if len(h.cfg.Form) > 0 {
 		vals, _ := h.form(msg)
@@ -177,7 +177,7 @@ func (h *httpSender) Describe(msg Message) string {
 		hdrs[i] = k + ": " + v
 	}
 	return fmt.Sprintf("%s %s\n  headers: %s\n  body: %s",
-		req.Method, u.Redacted(), strings.Join(hdrs, "; "), truncate(body, 500))
+		req.Method, u.Redacted(), strings.Join(hdrs, "; "), truncate(body, 500)), nil
 }
 
 func (h *httpSender) client() *http.Client {
@@ -190,11 +190,15 @@ func (h *httpSender) client() *http.Client {
 	return &http.Client{Transport: tr, CheckRedirect: sameHostRedirect}
 }
 
-// sameHostRedirect follows redirects only within the original host: on
-// 307/308 Go re-sends the body and custom headers, which may carry secrets.
+// sameHostRedirect follows redirects only within the original host and
+// never from https to http: on 307/308 Go re-sends the body and headers,
+// which may carry secrets.
 func sameHostRedirect(req *http.Request, via []*http.Request) error {
 	if req.URL.Host != via[0].URL.Host {
 		return fmt.Errorf("refusing redirect to another host (%s)", req.URL.Host)
+	}
+	if via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return fmt.Errorf("refusing redirect from https to %s", req.URL.Scheme)
 	}
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")

@@ -28,8 +28,10 @@ type Sender interface {
 	// Send delivers the message. Implementations should honor ctx
 	// cancellation and wrap failures worth retrying with Temporary.
 	Send(ctx context.Context, msg Message) error
-	// Describe returns a human-readable summary used by --dry-run.
-	Describe(msg Message) string
+	// Describe returns a human-readable summary used by --dry-run. It reports
+	// the configuration and rendering errors Send would fail with, without
+	// any network or process activity.
+	Describe(msg Message) (string, error)
 }
 
 // Factory builds a Sender from the channel's raw YAML node. The renderer is

@@ -30,7 +30,7 @@ func TestSMTPDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := s.Describe(testMsg("body"))
+	out := describe(t, s, mailMsg())
 	if !strings.Contains(out, "mail.example.com:587") {
 		t.Errorf("default port 587 expected: %q", out)
 	}
@@ -49,13 +49,13 @@ func TestSMTPRecipientOverride(t *testing.T) {
 	// --to flag wins.
 	msg := testMsg("x")
 	msg.To = []string{"flag@example.com"}
-	if out := s.Describe(msg); !strings.Contains(out, "flag@example.com") {
+	if out := describe(t, s, msg); !strings.Contains(out, "flag@example.com") {
 		t.Errorf("flag recipients should override config: %q", out)
 	}
 
 	// Config to used when no flag.
 	msg.To = nil
-	if out := s.Describe(msg); !strings.Contains(out, "config@example.com") {
+	if out := describe(t, s, msg); !strings.Contains(out, "config@example.com") {
 		t.Errorf("config recipients expected: %q", out)
 	}
 }
@@ -70,7 +70,7 @@ func TestSMTPTLSValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := s.Describe(testMsg("x")); !strings.Contains(out, "h:465 (tls)") {
+	if out := describe(t, s, mailMsg()); !strings.Contains(out, "h:465 (tls)") {
 		t.Errorf("implicit TLS should default to port 465: %q", out)
 	}
 }
@@ -291,4 +291,24 @@ func TestSMTPQuitErrorAfterAcceptedData(t *testing.T) {
 		t.Errorf("message was accepted; a failed QUIT must not fail (and retry) the send: %v", err)
 	}
 	<-done
+}
+
+func mailMsg() Message {
+	msg := testMsg("body")
+	msg.To = []string{"rcpt@example.com"}
+	return msg
+}
+
+func TestSMTPDescribeValidatesRecipients(t *testing.T) {
+	s, err := New("smtp", chanNode(t, "type: smtp\nhost: h\nfrom: a@b.c"), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, to := range [][]string{nil, {"not an address"}} {
+		msg := testMsg("x")
+		msg.To = to
+		if _, err := s.Describe(msg); err == nil {
+			t.Errorf("to=%q: dry-run must report what Send would reject", to)
+		}
+	}
 }

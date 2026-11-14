@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -214,10 +215,6 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 
 		msg := provider.Message{Subject: subj, Body: body, To: toFlags, Data: data}
 
-		if *dryRun {
-			return sender.Describe(msg), nil
-		}
-
 		maxRetries := cfg.Defaults.Retries
 		if ch.Common.Retries != nil {
 			maxRetries = *ch.Common.Retries
@@ -227,6 +224,10 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		}
 		if maxRetries < 0 {
 			return "", fmt.Errorf("retries must be >= 0, got %d", maxRetries)
+		}
+
+		if *dryRun {
+			return sender.Describe(msg)
 		}
 
 		for attempt := 1; ; attempt++ {
@@ -278,29 +279,34 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 }
 
 // secretMasker returns a function that replaces every value substituted
-// from the environment with its ${NAME} reference. Values shorter than four
-// bytes are left alone so common substrings aren't masked.
+// from the environment, raw or URL query/path-escaped, with its ${NAME}
+// reference. Values shorter than four bytes are left alone so common
+// substrings aren't masked.
 func secretMasker(env map[string]string) func(string) string {
-	names := make([]string, 0, len(env))
+	type pair struct{ old, ref string }
+	var pairs []pair
 	for name, v := range env {
-		if len(v) >= 4 {
-			names = append(names, name)
+		if len(v) < 4 {
+			continue
+		}
+		for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v)} {
+			pairs = append(pairs, pair{form, "${" + name + "}"})
 		}
 	}
-	if len(names) == 0 {
+	if len(pairs) == 0 {
 		return func(s string) string { return s }
 	}
-	sort.Slice(names, func(i, j int) bool {
-		if len(env[names[i]]) != len(env[names[j]]) {
-			return len(env[names[i]]) > len(env[names[j]])
+	sort.Slice(pairs, func(i, j int) bool {
+		if len(pairs[i].old) != len(pairs[j].old) {
+			return len(pairs[i].old) > len(pairs[j].old)
 		}
-		return names[i] < names[j]
+		return pairs[i].old < pairs[j].old || pairs[i].old == pairs[j].old && pairs[i].ref < pairs[j].ref
 	})
-	pairs := make([]string, 0, 2*len(names))
-	for _, name := range names {
-		pairs = append(pairs, env[name], "${"+name+"}")
+	args := make([]string, 0, 2*len(pairs))
+	for _, p := range pairs {
+		args = append(args, p.old, p.ref)
 	}
-	return strings.NewReplacer(pairs...).Replace
+	return strings.NewReplacer(args...).Replace
 }
 
 // readStdin returns piped stdin text with trailing newlines removed. A nil or

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestExpandString(t *testing.T) {
@@ -217,5 +219,26 @@ func TestDefaultPathsSkipWorkingDirectory(t *testing.T) {
 		if !filepath.IsAbs(p) {
 			t.Errorf("default search must not include working-directory path %q", p)
 		}
+	}
+}
+
+func TestCheckKeysFollowsMerges(t *testing.T) {
+	type fields struct {
+		Type string `yaml:"type"`
+		URL  string `yaml:"url"`
+		Body string `yaml:"body"`
+	}
+	parse := func(src string) *yaml.Node {
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(src), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc.Content[0].Content[3]
+	}
+	if err := CheckKeys(parse("base: &b {type: http, url: x}\nalt: {<<: *b, body: y}\n"), fields{}); err != nil {
+		t.Errorf("merge key must be accepted: %v", err)
+	}
+	if err := CheckKeys(parse("base: &b {type: http, ur: x}\nalt: {<<: [*b], body: y}\n"), fields{}); err == nil || !strings.Contains(err.Error(), `"ur"`) {
+		t.Errorf("unknown key inside merged mapping must be reported, got %v", err)
 	}
 }

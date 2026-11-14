@@ -212,7 +212,7 @@ headers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := s.Describe(testMsg("body"))
+	out := describe(t, s, testMsg("body"))
 	if strings.Contains(out, "supersecret") || strings.Contains(out, "alsosecret") {
 		t.Errorf("secrets leaked in dry-run output:\n%s", out)
 	}
@@ -236,7 +236,7 @@ form:
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := s.Describe(testMsg("body"))
+	out := describe(t, s, testMsg("body"))
 	if strings.Contains(out, "qsecret") || strings.Contains(out, "formsecret") {
 		t.Errorf("secrets leaked in dry-run output:\n%s", out)
 	}
@@ -253,7 +253,7 @@ func TestHTTPDescribeHeaderOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out := s.Describe(testMsg("plain")); !strings.Contains(out, "headers: X-A: a; X-B: b; X-C: c") {
+	if out := describe(t, s, testMsg("plain")); !strings.Contains(out, "headers: X-A: a; X-B: b; X-C: c") {
 		t.Errorf("headers not sorted:\n%s", out)
 	}
 }
@@ -358,5 +358,32 @@ func TestHTTPRedirects(t *testing.T) {
 	s, _ = New("http", chanNode(t, fmt.Sprintf(cfg, srv.URL+"/move")), &render.Renderer{})
 	if err := s.Send(context.Background(), testMsg("x")); err != nil || hops.Load() != 2 {
 		t.Errorf("same-host redirect should be followed: err=%v hops=%d", err, hops.Load())
+	}
+}
+
+func TestSameHostRedirectRefusesDowngrade(t *testing.T) {
+	via := []*http.Request{httptest.NewRequest("POST", "https://h.example/a", nil)}
+	if err := sameHostRedirect(httptest.NewRequest("POST", "http://h.example/b", nil), via); err == nil {
+		t.Error("https to http redirect must be refused")
+	}
+	if err := sameHostRedirect(httptest.NewRequest("POST", "https://h.example/b", nil), via); err != nil {
+		t.Errorf("same-host https redirect should be followed: %v", err)
+	}
+	via = []*http.Request{httptest.NewRequest("POST", "http://h.example/a", nil)}
+	if err := sameHostRedirect(httptest.NewRequest("POST", "https://h.example/b", nil), via); err != nil {
+		t.Errorf("http to https upgrade should be followed: %v", err)
+	}
+}
+
+func TestSensitiveNames(t *testing.T) {
+	for _, name := range []string{"Authorization", "X-Api-Key", "token", "client_secret", "passwd", "Cookie", "session_id", "X-Signature", "credentials"} {
+		if !sensitive(name) {
+			t.Errorf("%q should be treated as sensitive", name)
+		}
+	}
+	for _, name := range []string{"Content-Type", "message", "title", "To"} {
+		if sensitive(name) {
+			t.Errorf("%q should not be treated as sensitive", name)
+		}
 	}
 }
