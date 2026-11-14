@@ -74,8 +74,14 @@ Template variables merge in order: global `vars` → channel `vars` →
 | `{{ .Hostname }}` | sending host |
 
 Functions: `json` (safe JSON encoding — always use it when building JSON
-payloads), `upper`, `lower`, `trim`, `replace`, `join`, `split`, `default`,
-`urlquery`, `truncate`, `timefmt`, `env`.
+payloads), `upper`, `lower`, `title`, `trim`, `replace`, `join`, `split`,
+`contains`, `default`, `urlquery`, `truncate`, `timefmt`, `env`, plus the
+`text/template` builtins (`html` for escaping into HTML bodies, `printf`,
+`index`, ...).
+
+Referencing an undefined variable is an error, so typos fail loudly. For an
+optional variable use `index`, which yields `""` when the key is absent:
+`{{ default "general" (index .Vars "topic") }}`.
 
 ## Flags
 
