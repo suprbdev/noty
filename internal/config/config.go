@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -73,34 +74,37 @@ func (c *Channel) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// envPattern matches ${VAR} and ${VAR:-default}.
-var envPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
+// envPattern matches $$, ${VAR}, and ${VAR:-default}.
+var envPattern = regexp.MustCompile(`\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
-// ExpandEnv replaces ${VAR} and ${VAR:-default} in the raw config bytes.
-// $$ escapes a literal dollar sign. Unset variables without a default
-// produce an error so misconfigured secrets fail loudly instead of silently.
-// Full-line YAML comments are left untouched.
-func ExpandEnv(raw []byte) ([]byte, error) {
-	lines := strings.Split(string(raw), "\n")
-	var missing []string
-	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "#") {
-			continue
+// expandEnv replaces ${VAR} and ${VAR:-default} in every scalar of the
+// parsed YAML tree, so values are never re-parsed as YAML. $$ escapes a
+// literal dollar sign. Unset variables without a default are collected into
+// missing so misconfigured secrets fail loudly instead of silently.
+func expandEnv(n *yaml.Node, missing *[]string) {
+	if n.Kind == yaml.ScalarNode {
+		if v := expandString(n.Value, missing); v != n.Value {
+			n.Value = v
+			if n.Style == 0 {
+				n.Tag = ""
+			}
 		}
-		lines[i] = expandLine(line, &missing)
 	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("environment variable(s) not set: %v (use ${VAR:-default} to allow a fallback)", missing)
+	for _, c := range n.Content {
+		expandEnv(c, missing)
 	}
-	return []byte(strings.Join(lines, "\n")), nil
 }
 
-func expandLine(line string, missing *[]string) string {
-	// Protect escaped dollars first.
-	const marker = "\x00ESCAPED_DOLLAR\x00"
-	s := strings.ReplaceAll(line, "$$", marker)
-
-	s = envPattern.ReplaceAllStringFunc(s, func(m string) string {
+// expandString expands environment references in s, appending the names of
+// unset variables without a default to missing (each name once).
+func expandString(s string, missing *[]string) string {
+	if !strings.Contains(s, "$") {
+		return s
+	}
+	return envPattern.ReplaceAllStringFunc(s, func(m string) string {
+		if m == "$$" {
+			return "$"
+		}
 		groups := envPattern.FindStringSubmatch(m)
 		name, hasDefault, def := groups[1], groups[2] != "", groups[3]
 		if v, ok := os.LookupEnv(name); ok {
@@ -109,25 +113,33 @@ func expandLine(line string, missing *[]string) string {
 		if hasDefault {
 			return def
 		}
-		*missing = append(*missing, name)
+		if !slices.Contains(*missing, name) {
+			*missing = append(*missing, name)
+		}
 		return m
 	})
-	return strings.ReplaceAll(s, marker, "$")
 }
 
-// Load reads, env-expands, and parses the config at path.
+// Load reads, parses, and env-expands the config at path.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	expanded, err := ExpandEnv(raw)
-	if err != nil {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	var cfg Config
-	if err := yaml.Unmarshal(expanded, &cfg); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+	if len(doc.Content) > 0 {
+		var missing []string
+		expandEnv(&doc, &missing)
+		if len(missing) > 0 {
+			return nil, fmt.Errorf("%s: environment variable(s) not set: %v (use ${VAR:-default} to allow a fallback)", path, missing)
+		}
+		if err := doc.Decode(&cfg); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	cfg.Path = path
 	if cfg.TemplateDir == "" {
