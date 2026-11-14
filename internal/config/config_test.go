@@ -158,6 +158,8 @@ func TestLoadErrors(t *testing.T) {
 		{"invalid yaml", "channels: [::", ""},
 		{"unset env var", "channels:\n  c:\n    type: http\n    url: ${NOTY_TEST_DEFINITELY_UNSET}\n", "NOTY_TEST_DEFINITELY_UNSET"},
 		{"empty file", "", "no channels"},
+		{"unknown top-level key", "chanels:\n  c:\n    type: http\n", `line 1: unknown field "chanels"`},
+		{"unknown defaults key", "defaults:\n  chanel: c\nchannels:\n  c:\n    type: http\n", `line 2: unknown field "chanel"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

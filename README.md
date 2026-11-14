@@ -116,14 +116,16 @@ changes:
 func init() {
     Register("pigeon", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
         var cfg pigeonConfig
-        if err := node.Decode(&cfg); err != nil { return nil, err }
+        if err := Decode(node, "pigeon", &cfg); err != nil { return nil, err }
         return &pigeonSender{cfg}, nil
     })
 }
 ```
 
 Each provider decodes its own YAML from the channel node, so new settings
-never touch the core config code.
+never touch the core config code. `Decode` rejects keys that are neither
+provider fields nor common channel fields, so config typos fail loudly with
+a line number.
 
 ## Examples
 

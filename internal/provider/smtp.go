@@ -52,8 +52,8 @@ type smtpSender struct {
 func init() {
 	Register("smtp", func(node *yaml.Node, _ *render.Renderer) (Sender, error) {
 		var cfg smtpConfig
-		if err := node.Decode(&cfg); err != nil {
-			return nil, fmt.Errorf("smtp config: %w", err)
+		if err := Decode(node, "smtp", &cfg); err != nil {
+			return nil, err
 		}
 		if cfg.Host == "" {
 			return nil, fmt.Errorf("smtp: 'host' is required")

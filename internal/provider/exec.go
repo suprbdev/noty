@@ -32,8 +32,8 @@ type execSender struct {
 func init() {
 	Register("exec", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
 		var cfg execConfig
-		if err := node.Decode(&cfg); err != nil {
-			return nil, fmt.Errorf("exec config: %w", err)
+		if err := Decode(node, "exec", &cfg); err != nil {
+			return nil, err
 		}
 		if cfg.Command == "" {
 			return nil, fmt.Errorf("exec: 'command' is required")

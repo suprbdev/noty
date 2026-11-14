@@ -43,3 +43,24 @@ func TestNewUnknownType(t *testing.T) {
 		t.Errorf("error should name the unknown type: %v", err)
 	}
 }
+
+func TestDecodeRejectsUnknownKeys(t *testing.T) {
+	cases := map[string]string{
+		"http": "type: http\nurl: x\nheders:\n  A: b\n",
+		"smtp": "type: smtp\nhost: h\nfrom: a@b.c\nusrname: u\n",
+		"exec": "type: exec\ncommand: true\nargz: [x]\n",
+	}
+	for kind, src := range cases {
+		_, err := New(kind, chanNode(t, src), &render.Renderer{})
+		if err == nil || !strings.Contains(err.Error(), "unknown field") || !strings.Contains(err.Error(), "line ") {
+			t.Errorf("%s: expected unknown-field error with line, got %v", kind, err)
+		}
+	}
+}
+
+func TestDecodeAcceptsCommonKeys(t *testing.T) {
+	src := "type: exec\ncommand: true\nbody: x\nbody_template: f\nsubject: s\nsubject_template: f\nvars: {a: b}\n"
+	if _, err := New("exec", chanNode(t, src), &render.Renderer{}); err != nil {
+		t.Errorf("common channel keys must be accepted: %v", err)
+	}
+}

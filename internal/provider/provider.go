@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/suprbdev/noty/internal/config"
 	"github.com/suprbdev/noty/internal/render"
 	"gopkg.in/yaml.v3"
 )
@@ -57,4 +58,17 @@ func Types() []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Decode decodes a channel node into cfg (a pointer to the provider's config
+// struct), rejecting keys that are neither fields of cfg nor common channel
+// fields. kind prefixes errors, e.g. "http".
+func Decode(node *yaml.Node, kind string, cfg any) error {
+	if err := config.CheckKeys(node, cfg, config.CommonChannel{}); err != nil {
+		return fmt.Errorf("%s: %w", kind, err)
+	}
+	if err := node.Decode(cfg); err != nil {
+		return fmt.Errorf("%s config: %w", kind, err)
+	}
+	return nil
 }
