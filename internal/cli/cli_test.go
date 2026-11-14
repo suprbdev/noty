@@ -217,3 +217,56 @@ func TestRunList(t *testing.T) {
 		t.Errorf("unexpected --list output:\n%s", out.String())
 	}
 }
+
+func openStdin(t *testing.T, path string) *os.File {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Skipf("cannot open %s: %v", path, err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func TestRunMessageFromPipe(t *testing.T) {
+	outDir := t.TempDir()
+	cfg := writeTestConfig(t, outDir)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close() })
+	if _, err := w.WriteString("piped\n\n"); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	if err := Run([]string{"-c", cfg}, r, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := readOut(t, filepath.Join(outDir, "main.out")); got != "[prod] piped" {
+		t.Errorf("body = %q, want %q", got, "[prod] piped")
+	}
+}
+
+func TestRunMessageFromTerminalErrors(t *testing.T) {
+	cfg := writeTestConfig(t, t.TempDir())
+	tty := openStdin(t, "/dev/zero")
+	err := Run([]string{"-c", cfg}, tty, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "no message") {
+		t.Fatalf("expected no-message error for a character-device stdin, got %v", err)
+	}
+	if err := Run([]string{"-c", cfg, "-m", ""}, tty, io.Discard, io.Discard); err != nil {
+		t.Errorf("explicit -m '' must not read stdin: %v", err)
+	}
+}
+
+func TestRunMessageFromDevNull(t *testing.T) {
+	outDir := t.TempDir()
+	cfg := writeTestConfig(t, outDir)
+	if err := Run([]string{"-c", cfg}, openStdin(t, os.DevNull), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := readOut(t, filepath.Join(outDir, "main.out")); got != "[prod] " {
+		t.Errorf("body = %q, want %q", got, "[prod] ")
+	}
+}
