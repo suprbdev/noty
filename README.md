@@ -91,6 +91,7 @@ payloads), `upper`, `lower`, `trim`, `replace`, `join`, `split`, `default`,
     --dry-run    render and print what would be sent (secrets redacted)
     --list       list configured channels
     --verbose    verbose output
+    --version    print version and exit
 ```
 
 Exit code is non-zero if any channel fails; failures on one channel don't
