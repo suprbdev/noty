@@ -60,12 +60,12 @@ func (e *execSender) renderArgs(msg Message) ([]string, error) {
 	return out, nil
 }
 
-func (e *execSender) Describe(msg Message) string {
+func (e *execSender) Describe(msg Message) (string, error) {
 	args, err := e.renderArgs(msg)
 	if err != nil {
-		return fmt.Sprintf("exec (error rendering args: %v)", err)
+		return "", fmt.Errorf("exec: %w", err)
 	}
-	return fmt.Sprintf("exec %s %s (stdin: %d bytes)", e.cfg.Command, strings.Join(args, " "), len(msg.Body))
+	return fmt.Sprintf("exec %s %s (stdin: %d bytes)", e.cfg.Command, strings.Join(args, " "), len(msg.Body)), nil
 }
 
 func (e *execSender) Send(ctx context.Context, msg Message) error {

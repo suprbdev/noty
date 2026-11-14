@@ -122,17 +122,29 @@ func joinAddrs(addrs []*mail.Address) string {
 	return strings.Join(parts, ", ")
 }
 
-func (s *smtpSender) recipients(msg Message) []string {
-	to := msg.To
-	if len(to) == 0 {
-		to = s.cfg.To
+// recipients returns the parsed --to addresses, else the configured ones.
+func (s *smtpSender) recipients(msg Message) ([]*mail.Address, error) {
+	list := msg.To
+	if len(list) == 0 {
+		list = s.cfg.To
 	}
-	return to
+	to, err := parseAddrs(list)
+	if err != nil {
+		return nil, fmt.Errorf("smtp: to: %w", err)
+	}
+	if len(to) == 0 {
+		return nil, fmt.Errorf("smtp: no recipients (set 'to' in config or pass --to)")
+	}
+	return to, nil
 }
 
-func (s *smtpSender) Describe(msg Message) string {
-	return fmt.Sprintf("smtp %s (%s) from=%s to=%v subject=%q body=%d bytes",
-		net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)), s.cfg.TLS, s.cfg.From, s.recipients(msg), msg.Subject, len(msg.Body))
+func (s *smtpSender) Describe(msg Message) (string, error) {
+	to, err := s.recipients(msg)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("smtp %s (%s) from=%s to=%s subject=%q body=%d bytes",
+		net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)), s.cfg.TLS, s.from, joinAddrs(to), msg.Subject, len(msg.Body)), nil
 }
 
 // message renders the RFC 5322 message: headers plus a quoted-printable body,
@@ -185,12 +197,9 @@ func smtpTemporary(err error, ambiguous bool) error {
 func (s *smtpSender) Send(ctx context.Context, msg Message) (err error) {
 	ambiguous := false
 	defer func() { err = smtpTemporary(err, ambiguous) }()
-	to, err := parseAddrs(s.recipients(msg))
+	to, err := s.recipients(msg)
 	if err != nil {
-		return fmt.Errorf("smtp: to: %w", err)
-	}
-	if len(to) == 0 {
-		return fmt.Errorf("smtp: no recipients (set 'to' in config or pass --to)")
+		return err
 	}
 	all := append(append(append([]*mail.Address{}, to...), s.cc...), s.bcc...)
 

@@ -19,6 +19,15 @@ func chanNode(t *testing.T, src string) *yaml.Node {
 	return doc.Content[0]
 }
 
+func describe(t *testing.T, s Sender, msg Message) string {
+	t.Helper()
+	out, err := s.Describe(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestRegistryTypes(t *testing.T) {
 	types := Types()
 	for _, want := range []string{"exec", "http", "smtp"} {

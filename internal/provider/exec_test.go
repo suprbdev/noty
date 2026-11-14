@@ -95,7 +95,7 @@ args: ["{{ .Subject }}"]
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := s.Describe(testMsg("body"))
+	out := describe(t, s, testMsg("body"))
 	if !strings.Contains(out, "echo subj") {
 		t.Errorf("Describe should show rendered command line: %q", out)
 	}

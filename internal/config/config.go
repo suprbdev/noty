@@ -101,8 +101,9 @@ func (d *Defaults) UnmarshalYAML(node *yaml.Node) error {
 
 // CheckKeys returns an error naming the first key of the mapping node that
 // is not a yaml field of any of the given structs (values or pointers), so
-// typos fail loudly instead of being silently ignored. Non-mapping nodes are
-// left for Decode to report.
+// typos fail loudly instead of being silently ignored. Keys pulled in with a
+// YAML merge (<<) are checked too. Non-mapping nodes are left for Decode to
+// report.
 func CheckKeys(node *yaml.Node, structs ...any) error {
 	if node.Kind != yaml.MappingNode {
 		return nil
@@ -124,12 +125,33 @@ func CheckKeys(node *yaml.Node, structs ...any) error {
 			known[name] = true
 		}
 	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		if k := node.Content[i]; !known[k.Value] {
-			return fmt.Errorf("line %d: unknown field %q", k.Line, k.Value)
+	var check func(n *yaml.Node) error
+	check = func(n *yaml.Node) error {
+		if n.Kind == yaml.AliasNode {
+			n = n.Alias
 		}
+		switch n.Kind {
+		case yaml.SequenceNode:
+			for _, c := range n.Content {
+				if err := check(c); err != nil {
+					return err
+				}
+			}
+		case yaml.MappingNode:
+			for i := 0; i+1 < len(n.Content); i += 2 {
+				k := n.Content[i]
+				if k.ShortTag() == "!!merge" {
+					if err := check(n.Content[i+1]); err != nil {
+						return err
+					}
+				} else if !known[k.Value] {
+					return fmt.Errorf("line %d: unknown field %q", k.Line, k.Value)
+				}
+			}
+		}
+		return nil
 	}
-	return nil
+	return check(node)
 }
 
 // envPattern matches $$, ${VAR}, and ${VAR:-default}.

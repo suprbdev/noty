@@ -426,9 +426,9 @@ func TestRunRejectsNonPositiveTimeout(t *testing.T) {
 }
 
 func TestSecretMasker(t *testing.T) {
-	mask := secretMasker(map[string]string{"SHORT": "abc", "TOKEN": "s3cr3t", "LONG": "s3cr3t-and-more"})
-	got := mask("abc s3cr3t s3cr3t-and-more")
-	if want := "abc ${TOKEN} ${LONG}"; got != want {
+	mask := secretMasker(map[string]string{"SHORT": "abc", "TOKEN": "s3cr3t", "LONG": "s3cr3t-and-more", "ESC": "ab+cd/ef=="})
+	got := mask("abc s3cr3t s3cr3t-and-more ab%2Bcd%2Fef%3D%3D ab+cd%2Fef==")
+	if want := "abc ${TOKEN} ${LONG} ${ESC} ${ESC}"; got != want {
 		t.Errorf("mask = %q, want %q", got, want)
 	}
 	if got := secretMasker(nil)("unchanged"); got != "unchanged" {
@@ -463,5 +463,21 @@ channels:
 	}
 	if strings.Count(out, "${NOTY_TEST_TOKEN}") < 4 {
 		t.Errorf("expected masked references in dry-run and both errors:\n%s", out)
+	}
+}
+
+func TestRunDryRunValidatesLikeSend(t *testing.T) {
+	cases := map[string]string{
+		"negative retries":  "defaults:\n  retries: -1\nchannels:\n  c:\n    type: exec\n    command: \"true\"\n",
+		"invalid recipient": "channels:\n  c:\n    type: smtp\n    host: h\n    from: a@b.c\n    to: [\"not an address\"]\n",
+	}
+	for name, cfg := range cases {
+		path := filepath.Join(t.TempDir(), "noty.yaml")
+		if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := run("-c", path, "-m", "x", "--channel", "c", "--dry-run"); err == nil {
+			t.Errorf("%s: --dry-run must fail like a real send", name)
+		}
 	}
 }
