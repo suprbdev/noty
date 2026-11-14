@@ -182,17 +182,18 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			Hostname: hostname,
 		}
 
-		// Subject: flag > channel template/inline > defaults.subject.
-		subj := *subject
-		if subj == "" {
-			inline := ch.Common.Subject
-			if ch.Common.SubjectTemplate == "" && inline == "" {
-				inline = cfg.Defaults.Subject // defaults.subject is a template too
-			}
+		// Subject: base (flag > defaults.subject), wrapped by the channel template/inline.
+		base := *subject
+		if base == "" {
 			var err error
-			if subj, err = renderer.Resolve(ch.Common.SubjectTemplate, inline, "", data); err != nil {
-				return "", fmt.Errorf("subject: %w", err)
+			if base, err = renderer.Resolve("", cfg.Defaults.Subject, "", data); err != nil {
+				return "", fmt.Errorf("defaults.subject: %w", err)
 			}
+		}
+		data.Subject = base
+		subj, err := renderer.Resolve(ch.Common.SubjectTemplate, ch.Common.Subject, base, data)
+		if err != nil {
+			return "", fmt.Errorf("subject: %w", err)
 		}
 		data.Subject = subj
 
