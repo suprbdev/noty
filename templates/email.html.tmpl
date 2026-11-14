@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <html>
   <body style="font-family: sans-serif; color: #222;">
-    <h2 style="margin-bottom: 4px;">{{ .Subject }}</h2>
-    <p style="white-space: pre-wrap;">{{ .Message }}</p>
+    <h2 style="margin-bottom: 4px;">{{ .Subject | html }}</h2>
+    <p style="white-space: pre-wrap;">{{ .Message | html }}</p>
     <hr style="border: none; border-top: 1px solid #ddd;">
     <p style="color: #888; font-size: 12px;">
-      {{ .Vars.app_name }} ({{ .Vars.environment }}) &middot; {{ .Hostname }} &middot; {{ timefmt "Mon, 02 Jan 2006 15:04 MST" .Now }}
+      {{ .Vars.app_name | html }} ({{ .Vars.environment | html }}) &middot; {{ .Hostname | html }} &middot; {{ timefmt "Mon, 02 Jan 2006 15:04 MST" .Now }}
     </p>
   </body>
 </html>
