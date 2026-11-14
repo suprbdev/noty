@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/suprbdev/noty/internal/render"
 )
@@ -97,5 +98,39 @@ args: ["{{ .Subject }}"]
 	out := s.Describe(testMsg("body"))
 	if !strings.Contains(out, "echo subj") {
 		t.Errorf("Describe should show rendered command line: %q", out)
+	}
+}
+
+func TestExecTimeoutWithLingeringChild(t *testing.T) {
+	s, err := New("exec", chanNode(t, `type: exec
+command: /bin/sh
+args: ["-c", "sleep 10; echo done"]`), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := s.Send(ctx, testMsg("x")); err == nil {
+		t.Error("expected timeout error")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Send took %v; timeout not enforced", d)
+	}
+}
+
+func TestExecBackgroundChildIsSuccess(t *testing.T) {
+	s, err := New("exec", chanNode(t, `type: exec
+command: /bin/sh
+args: ["-c", "sleep 10 & echo started"]`), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if err := s.Send(context.Background(), testMsg("x")); err != nil {
+		t.Errorf("command exited 0; lingering background child must not fail the send: %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Send took %v waiting on a background child", d)
 	}
 }
