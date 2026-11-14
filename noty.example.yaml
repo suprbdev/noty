@@ -25,6 +25,7 @@ channels:
     host: smtp.example.com
     port: 587
     tls: starttls                  # starttls | tls | none
+    auth: plain                    # plain | login (e.g. Office 365)
     username: ${SMTP_USER}
     password: ${SMTP_PASS}
     from: "alerts@example.com"

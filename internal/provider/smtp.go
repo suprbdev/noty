@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"mime"
 	"mime/quotedprintable"
@@ -35,6 +36,9 @@ type smtpConfig struct {
 	// or "none" (plaintext, local relays only).
 	TLS  string `yaml:"tls"`
 	HTML bool   `yaml:"html"`
+	// Auth mechanism used when username is set: "plain" (default) or
+	// "login" (for servers such as Office 365 that don't offer PLAIN).
+	Auth string `yaml:"auth"`
 	// InsecureSkipVerify disables certificate verification. Testing only.
 	InsecureSkipVerify bool `yaml:"insecure_skip_verify"`
 }
@@ -64,6 +68,14 @@ func init() {
 		case "starttls", "tls", "none":
 		default:
 			return nil, fmt.Errorf("smtp: invalid tls %q (want starttls, tls, or none)", cfg.TLS)
+		}
+		cfg.Auth = strings.ToLower(cfg.Auth)
+		switch cfg.Auth {
+		case "":
+			cfg.Auth = "plain"
+		case "plain", "login":
+		default:
+			return nil, fmt.Errorf("smtp: invalid auth %q (want plain or login)", cfg.Auth)
 		}
 		if cfg.Port == 0 {
 			cfg.Port = 587
@@ -201,6 +213,9 @@ func (s *smtpSender) Send(ctx context.Context, msg Message) error {
 	}
 	if s.cfg.Username != "" {
 		auth := smtp.PlainAuth("", s.cfg.Username, s.cfg.Password, s.cfg.Host)
+		if s.cfg.Auth == "login" {
+			auth = &loginAuth{username: s.cfg.Username, password: s.cfg.Password, host: s.cfg.Host}
+		}
 		if err := c.Auth(auth); err != nil {
 			return fmt.Errorf("smtp auth: %w", err)
 		}
@@ -224,4 +239,38 @@ func (s *smtpSender) Send(ctx context.Context, msg Message) error {
 		return fmt.Errorf("smtp close data: %w", err)
 	}
 	return c.Quit()
+}
+
+// loginAuth implements the SMTP LOGIN mechanism. Like smtp.PlainAuth it
+// refuses to send credentials over an unencrypted connection unless the
+// server is localhost.
+type loginAuth struct {
+	username, password, host string
+	step                     int
+}
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	local := server.Name == "localhost" || server.Name == "127.0.0.1" || server.Name == "::1"
+	if !server.TLS && !local {
+		return "", nil, errors.New("unencrypted connection")
+	}
+	if server.Name != a.host {
+		return "", nil, errors.New("wrong host name")
+	}
+	a.step = 0
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(_ []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	a.step++
+	switch a.step {
+	case 1:
+		return []byte(a.username), nil
+	case 2:
+		return []byte(a.password), nil
+	}
+	return nil, errors.New("unexpected LOGIN challenge")
 }

@@ -2,10 +2,12 @@ package provider
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime/quotedprintable"
 	"net"
+	"net/smtp"
 	"net/textproto"
 	"strings"
 	"testing"
@@ -86,6 +88,7 @@ func TestSMTPAddressValidation(t *testing.T) {
 type smtpSession struct {
 	cmds []string
 	data string
+	auth []string
 }
 
 // fakeSMTP accepts one plaintext SMTP session on a loopback port and reports
@@ -123,6 +126,17 @@ func fakeSMTP(t *testing.T) (int, <-chan smtpSession) {
 				b, _ := tp.ReadDotBytes()
 				sess.data = string(b)
 				_ = tp.PrintfLine("250 queued")
+			case "AUTH":
+				for _, prompt := range []string{"VXNlcm5hbWU6", "UGFzc3dvcmQ6"} {
+					_ = tp.PrintfLine("334 %s", prompt)
+					resp, err := tp.ReadLine()
+					if err != nil {
+						return
+					}
+					dec, _ := base64.StdEncoding.DecodeString(resp)
+					sess.auth = append(sess.auth, string(dec))
+				}
+				_ = tp.PrintfLine("235 authenticated")
 			case "QUIT":
 				_ = tp.PrintfLine("221 bye")
 				return
@@ -196,5 +210,42 @@ bcc: [audit@example.com]
 	}
 	if strings.ReplaceAll(string(decoded), "\r\n", "\n") != body {
 		t.Errorf("decoded body = %q, want %q", decoded, body)
+	}
+}
+
+func TestSMTPAuthLogin(t *testing.T) {
+	port, done := fakeSMTP(t)
+	cfg := fmt.Sprintf("type: smtp\nhost: 127.0.0.1\nport: %d\ntls: none\nauth: LOGIN\nusername: user@example.com\npassword: hunter2\nfrom: a@example.com\nto: [b@example.com]\n", port)
+	s, err := New("smtp", chanNode(t, cfg), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := testMsg("x")
+	msg.To = nil
+	if err := s.Send(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	sess := <-done
+	if len(sess.cmds) < 2 || sess.cmds[1] != "AUTH LOGIN" {
+		t.Errorf("expected AUTH LOGIN after EHLO, got %q", sess.cmds)
+	}
+	if want := []string{"user@example.com", "hunter2"}; fmt.Sprint(sess.auth) != fmt.Sprint(want) {
+		t.Errorf("credentials = %q, want %q", sess.auth, want)
+	}
+}
+
+func TestSMTPAuthValidation(t *testing.T) {
+	if _, err := New("smtp", chanNode(t, "type: smtp\nhost: h\nfrom: a@b.c\nauth: cram-md5"), &render.Renderer{}); err == nil {
+		t.Error("expected error for unsupported auth mechanism")
+	}
+}
+
+func TestLoginAuthRefusesPlaintext(t *testing.T) {
+	a := &loginAuth{username: "u", password: "p", host: "mail.example.com"}
+	if _, _, err := a.Start(&smtp.ServerInfo{Name: "mail.example.com"}); err == nil {
+		t.Error("LOGIN must not send credentials over plaintext to a remote host")
+	}
+	if _, _, err := a.Start(&smtp.ServerInfo{Name: "mail.example.com", TLS: true}); err != nil {
+		t.Errorf("LOGIN over TLS should start: %v", err)
 	}
 }
