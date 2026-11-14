@@ -1,12 +1,18 @@
 package cli
 
 import (
+	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func run(args ...string) error {
+	return Run(args, nil, io.Discard, io.Discard)
+}
 
 func TestSplitNonEmpty(t *testing.T) {
 	cases := []struct {
@@ -74,7 +80,7 @@ func readOut(t *testing.T, path string) string {
 func TestRunDefaultChannel(t *testing.T) {
 	outDir := t.TempDir()
 	cfg := writeTestConfig(t, outDir)
-	if err := Run([]string{"-c", cfg, "-m", "hello"}); err != nil {
+	if err := run("-c", cfg, "-m", "hello"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readOut(t, filepath.Join(outDir, "main.out")); got != "[prod] hello" {
@@ -85,7 +91,7 @@ func TestRunDefaultChannel(t *testing.T) {
 func TestRunChannelVarsOverrideGlobals(t *testing.T) {
 	outDir := t.TempDir()
 	cfg := writeTestConfig(t, outDir)
-	if err := Run([]string{"-c", cfg, "-m", "hi", "--channel", "other"}); err != nil {
+	if err := run("-c", cfg, "-m", "hi", "--channel", "other"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readOut(t, filepath.Join(outDir, "other.out")); got != "[staging] hi" {
@@ -96,7 +102,7 @@ func TestRunChannelVarsOverrideGlobals(t *testing.T) {
 func TestRunFlagVarsWin(t *testing.T) {
 	outDir := t.TempDir()
 	cfg := writeTestConfig(t, outDir)
-	if err := Run([]string{"-c", cfg, "-m", "hi", "--channel", "other", "--var", "environment=dev"}); err != nil {
+	if err := run("-c", cfg, "-m", "hi", "--channel", "other", "--var", "environment=dev"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readOut(t, filepath.Join(outDir, "other.out")); got != "[dev] hi" {
@@ -107,7 +113,7 @@ func TestRunFlagVarsWin(t *testing.T) {
 func TestRunFanOut(t *testing.T) {
 	outDir := t.TempDir()
 	cfg := writeTestConfig(t, outDir)
-	if err := Run([]string{"-c", cfg, "-m", "hi", "--channel", "main,other"}); err != nil {
+	if err := run("-c", cfg, "-m", "hi", "--channel", "main,other"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "main.out")); err != nil {
@@ -121,7 +127,7 @@ func TestRunFanOut(t *testing.T) {
 func TestRunFailureDoesNotStopOthers(t *testing.T) {
 	outDir := t.TempDir()
 	cfg := writeTestConfig(t, outDir)
-	err := Run([]string{"-c", cfg, "-m", "hi", "--channel", "failing,main"})
+	err := run("-c", cfg, "-m", "hi", "--channel", "failing,main")
 	if err == nil {
 		t.Fatal("expected non-nil error when a channel fails")
 	}
@@ -135,7 +141,7 @@ func TestRunFailureDoesNotStopOthers(t *testing.T) {
 
 func TestRunUnknownChannel(t *testing.T) {
 	cfg := writeTestConfig(t, t.TempDir())
-	err := Run([]string{"-c", cfg, "-m", "hi", "--channel", "nope"})
+	err := run("-c", cfg, "-m", "hi", "--channel", "nope")
 	if err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Errorf("expected unknown-channel error, got %v", err)
 	}
@@ -143,7 +149,7 @@ func TestRunUnknownChannel(t *testing.T) {
 
 func TestRunInvalidVar(t *testing.T) {
 	cfg := writeTestConfig(t, t.TempDir())
-	err := Run([]string{"-c", cfg, "-m", "hi", "--var", "novalue"})
+	err := run("-c", cfg, "-m", "hi", "--var", "novalue")
 	if err == nil || !strings.Contains(err.Error(), "key=value") {
 		t.Errorf("expected invalid --var error, got %v", err)
 	}
@@ -152,7 +158,7 @@ func TestRunInvalidVar(t *testing.T) {
 func TestRunDryRunSendsNothing(t *testing.T) {
 	outDir := t.TempDir()
 	cfg := writeTestConfig(t, outDir)
-	if err := Run([]string{"-c", cfg, "-m", "hi", "--dry-run"}); err != nil {
+	if err := run("-c", cfg, "-m", "hi", "--dry-run"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "main.out")); !os.IsNotExist(err) {
@@ -161,8 +167,32 @@ func TestRunDryRunSendsNothing(t *testing.T) {
 }
 
 func TestRunMissingConfig(t *testing.T) {
-	err := Run([]string{"-c", filepath.Join(t.TempDir(), "absent.yaml"), "-m", "hi"})
+	err := run("-c", filepath.Join(t.TempDir(), "absent.yaml"), "-m", "hi")
 	if err == nil {
 		t.Fatal("expected error for missing config file")
+	}
+}
+
+func TestRunVersion(t *testing.T) {
+	Version = "v1.2.3"
+	t.Cleanup(func() { Version = "dev" })
+	var out bytes.Buffer
+	if err := Run([]string{"--version"}, nil, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "noty v1.2.3\n" {
+		t.Errorf("--version printed %q", got)
+	}
+}
+
+func TestRunList(t *testing.T) {
+	cfg := writeTestConfig(t, t.TempDir())
+	var out bytes.Buffer
+	if err := Run([]string{"-c", cfg, "--list"}, nil, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "failing") || !strings.HasSuffix(lines[1], "(default)") {
+		t.Errorf("unexpected --list output:\n%s", out.String())
 	}
 }

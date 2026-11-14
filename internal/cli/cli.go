@@ -22,9 +22,15 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-// Run executes the CLI with the given arguments.
-func Run(args []string) error {
+// Version is printed by --version. main sets it from the build-time stamp.
+var Version = "dev"
+
+// Run executes the CLI with the given arguments. Message text is read from
+// stdin when it is piped; listings, dry-run output, and --version go to
+// stdout; diagnostics and usage go to stderr.
+func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("noty", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	fs.Usage = func() { usage(fs) }
 
 	var (
@@ -37,6 +43,7 @@ func Run(args []string) error {
 		dryRun   = fs.Bool("dry-run", false, "render everything and print what would be sent, without sending")
 		list     = fs.Bool("list", false, "list configured channels and exit")
 		verbose  = fs.Bool("verbose", false, "verbose output")
+		version  = fs.Bool("version", false, "print version and exit")
 		toFlags  multiFlag
 		varFlags multiFlag
 	)
@@ -56,6 +63,10 @@ func Run(args []string) error {
 		}
 		return err
 	}
+	if *version {
+		fmt.Fprintf(stdout, "noty %s\n", Version)
+		return nil
+	}
 
 	// --- Config ---
 	path := *cfgPath
@@ -70,7 +81,7 @@ func Run(args []string) error {
 		return err
 	}
 	if *verbose {
-		fmt.Fprintf(os.Stderr, "config: %s\n", cfg.Path)
+		fmt.Fprintf(stderr, "config: %s\n", cfg.Path)
 	}
 
 	if *list {
@@ -84,7 +95,7 @@ func Run(args []string) error {
 			if name == cfg.Defaults.Channel {
 				def = " (default)"
 			}
-			fmt.Printf("%-20s type=%s%s\n", name, cfg.Channels[name].Type, def)
+			fmt.Fprintf(stdout, "%-20s type=%s%s\n", name, cfg.Channels[name].Type, def)
 		}
 		return nil
 	}
@@ -92,8 +103,8 @@ func Run(args []string) error {
 	// --- Message input: flag > piped stdin ---
 	msgText := *message
 	if msgText == "" {
-		if st, err := os.Stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) == 0 {
-			raw, err := io.ReadAll(os.Stdin)
+		if st, err := stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) == 0 {
+			raw, err := io.ReadAll(stdin)
 			if err != nil {
 				return fmt.Errorf("read stdin: %w", err)
 			}
@@ -196,7 +207,7 @@ func Run(args []string) error {
 		msg := provider.Message{Subject: subj, Body: body, To: toFlags, Data: data}
 
 		if *dryRun {
-			fmt.Printf("[dry-run] channel %q:\n  %s\n", name, sender.Describe(msg))
+			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, sender.Describe(msg))
 			continue
 		}
 
@@ -204,12 +215,12 @@ func Run(args []string) error {
 		err = sender.Send(ctx, msg)
 		cancel()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "channel %q: %v\n", name, err)
+			fmt.Fprintf(stderr, "channel %q: %v\n", name, err)
 			failed = append(failed, name)
 			continue
 		}
 		if *verbose {
-			fmt.Fprintf(os.Stderr, "channel %q: sent\n", name)
+			fmt.Fprintf(stderr, "channel %q: sent\n", name)
 		}
 	}
 
