@@ -60,6 +60,11 @@ channels:
     type: exec
     command: /bin/sh
     args: ["-c", "exit 1"]
+  broken:
+    type: exec
+    command: /bin/sh
+    args: ["-c", "true"]
+    body: "{{ .Vars.undefined }}"
 `
 	path := filepath.Join(t.TempDir(), "noty.yaml")
 	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
@@ -139,11 +144,27 @@ func TestRunFailureDoesNotStopOthers(t *testing.T) {
 	}
 }
 
+func TestRunRenderErrorDoesNotStopOthers(t *testing.T) {
+	outDir := t.TempDir()
+	cfg := writeTestConfig(t, outDir)
+	err := run("-c", cfg, "-m", "hi", "--channel", "broken,main")
+	if err == nil || !strings.Contains(err.Error(), "broken") {
+		t.Fatalf("expected error naming the broken channel, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, "main.out")); statErr != nil {
+		t.Error("later channel should still send after an earlier render error")
+	}
+}
+
 func TestRunUnknownChannel(t *testing.T) {
-	cfg := writeTestConfig(t, t.TempDir())
-	err := run("-c", cfg, "-m", "hi", "--channel", "nope")
+	outDir := t.TempDir()
+	cfg := writeTestConfig(t, outDir)
+	err := run("-c", cfg, "-m", "hi", "--channel", "main,nope")
 	if err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Errorf("expected unknown-channel error, got %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, "main.out")); !os.IsNotExist(statErr) {
+		t.Error("no channel may send when any requested channel is unknown")
 	}
 }
 
@@ -192,7 +213,7 @@ func TestRunList(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 3 || !strings.HasPrefix(lines[0], "failing") || !strings.HasSuffix(lines[1], "(default)") {
+	if len(lines) != 4 || !strings.HasPrefix(lines[0], "broken") || !strings.HasSuffix(lines[2], "(default)") {
 		t.Errorf("unexpected --list output:\n%s", out.String())
 	}
 }
