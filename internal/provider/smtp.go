@@ -1,12 +1,18 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"mime"
+	"mime/quotedprintable"
 	"net"
+	"net/mail"
 	"net/smtp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,7 +40,9 @@ type smtpConfig struct {
 }
 
 type smtpSender struct {
-	cfg smtpConfig
+	cfg     smtpConfig
+	from    *mail.Address
+	cc, bcc []*mail.Address
 }
 
 func init() {
@@ -49,14 +57,56 @@ func init() {
 		if cfg.From == "" {
 			return nil, fmt.Errorf("smtp: 'from' is required")
 		}
+		cfg.TLS = strings.ToLower(cfg.TLS)
+		switch cfg.TLS {
+		case "":
+			cfg.TLS = "starttls"
+		case "starttls", "tls", "none":
+		default:
+			return nil, fmt.Errorf("smtp: invalid tls %q (want starttls, tls, or none)", cfg.TLS)
+		}
 		if cfg.Port == 0 {
 			cfg.Port = 587
+			if cfg.TLS == "tls" {
+				cfg.Port = 465
+			}
 		}
-		if cfg.TLS == "" {
-			cfg.TLS = "starttls"
+		from, err := mail.ParseAddress(cfg.From)
+		if err != nil {
+			return nil, fmt.Errorf("smtp: invalid from %q: %w", cfg.From, err)
 		}
-		return &smtpSender{cfg: cfg}, nil
+		cc, err := parseAddrs(cfg.CC)
+		if err != nil {
+			return nil, fmt.Errorf("smtp: cc: %w", err)
+		}
+		bcc, err := parseAddrs(cfg.BCC)
+		if err != nil {
+			return nil, fmt.Errorf("smtp: bcc: %w", err)
+		}
+		return &smtpSender{cfg: cfg, from: from, cc: cc, bcc: bcc}, nil
 	})
+}
+
+// parseAddrs parses RFC 5322 addresses; each entry may itself be a
+// comma-separated list.
+func parseAddrs(list []string) ([]*mail.Address, error) {
+	var out []*mail.Address
+	for _, s := range list {
+		addrs, err := mail.ParseAddressList(s)
+		if err != nil {
+			return nil, fmt.Errorf("invalid address %q: %w", s, err)
+		}
+		out = append(out, addrs...)
+	}
+	return out, nil
+}
+
+func joinAddrs(addrs []*mail.Address) string {
+	parts := make([]string, len(addrs))
+	for i, a := range addrs {
+		parts[i] = a.String()
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (s *smtpSender) recipients(msg Message) []string {
@@ -68,42 +118,63 @@ func (s *smtpSender) recipients(msg Message) []string {
 }
 
 func (s *smtpSender) Describe(msg Message) string {
-	return fmt.Sprintf("smtp %s:%d (%s) from=%s to=%v subject=%q body=%d bytes",
-		s.cfg.Host, s.cfg.Port, s.cfg.TLS, s.cfg.From, s.recipients(msg), msg.Subject, len(msg.Body))
+	return fmt.Sprintf("smtp %s (%s) from=%s to=%v subject=%q body=%d bytes",
+		net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port)), s.cfg.TLS, s.cfg.From, s.recipients(msg), msg.Subject, len(msg.Body))
 }
 
-func (s *smtpSender) Send(ctx context.Context, msg Message) error {
-	to := s.recipients(msg)
-	if len(to) == 0 {
-		return fmt.Errorf("smtp: no recipients (set 'to' in config or pass --to)")
-	}
-	all := append(append(append([]string{}, to...), s.cfg.CC...), s.cfg.BCC...)
-
+// message renders the RFC 5322 message: headers plus a quoted-printable body,
+// which keeps lines within SMTP limits and makes 8-bit content 7-bit safe.
+func (s *smtpSender) message(msg Message, to []*mail.Address) []byte {
 	contentType := "text/plain; charset=UTF-8"
 	if s.cfg.HTML {
 		contentType = "text/html; charset=UTF-8"
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "From: %s\r\n", s.cfg.From)
-	fmt.Fprintf(&b, "To: %s\r\n", strings.Join(to, ", "))
-	if len(s.cfg.CC) > 0 {
-		fmt.Fprintf(&b, "Cc: %s\r\n", strings.Join(s.cfg.CC, ", "))
+	date := msg.Data.Now
+	if date.IsZero() {
+		date = time.Now()
+	}
+	domain := s.from.Address[strings.LastIndex(s.from.Address, "@")+1:]
+
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "From: %s\r\n", s.from)
+	fmt.Fprintf(&b, "To: %s\r\n", joinAddrs(to))
+	if len(s.cc) > 0 {
+		fmt.Fprintf(&b, "Cc: %s\r\n", joinAddrs(s.cc))
 	}
 	fmt.Fprintf(&b, "Subject: %s\r\n", mime.QEncoding.Encode("utf-8", msg.Subject))
-	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
-	fmt.Fprintf(&b, "MIME-Version: 1.0\r\nContent-Type: %s\r\n\r\n", contentType)
-	b.WriteString(msg.Body)
+	fmt.Fprintf(&b, "Date: %s\r\n", date.Format(time.RFC1123Z))
+	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", randomID(), domain)
+	fmt.Fprintf(&b, "MIME-Version: 1.0\r\nContent-Type: %s\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", contentType)
+	qp := quotedprintable.NewWriter(&b)
+	_, _ = qp.Write([]byte(msg.Body))
+	_ = qp.Close()
+	return b.Bytes()
+}
 
-	addr := fmt.Sprintf("%s:%d", s.cfg.Host, s.cfg.Port)
+func randomID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
+func (s *smtpSender) Send(ctx context.Context, msg Message) error {
+	to, err := parseAddrs(s.recipients(msg))
+	if err != nil {
+		return fmt.Errorf("smtp: to: %w", err)
+	}
+	if len(to) == 0 {
+		return fmt.Errorf("smtp: no recipients (set 'to' in config or pass --to)")
+	}
+	all := append(append(append([]*mail.Address{}, to...), s.cc...), s.bcc...)
+
+	addr := net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port))
 	tlsCfg := &tls.Config{ServerName: s.cfg.Host, InsecureSkipVerify: s.cfg.InsecureSkipVerify}
 
-	dialer := &net.Dialer{}
 	var conn net.Conn
-	var err error
 	if s.cfg.TLS == "tls" {
-		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+		conn, err = (&tls.Dialer{Config: tlsCfg}).DialContext(ctx, "tcp", addr)
 	} else {
-		conn, err = dialer.DialContext(ctx, "tcp", addr)
+		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	}
 	if err != nil {
 		return fmt.Errorf("smtp dial %s: %w", addr, err)
@@ -134,19 +205,19 @@ func (s *smtpSender) Send(ctx context.Context, msg Message) error {
 			return fmt.Errorf("smtp auth: %w", err)
 		}
 	}
-	if err := c.Mail(s.cfg.From); err != nil {
+	if err := c.Mail(s.from.Address); err != nil {
 		return fmt.Errorf("smtp MAIL FROM: %w", err)
 	}
 	for _, rcpt := range all {
-		if err := c.Rcpt(rcpt); err != nil {
-			return fmt.Errorf("smtp RCPT TO %s: %w", rcpt, err)
+		if err := c.Rcpt(rcpt.Address); err != nil {
+			return fmt.Errorf("smtp RCPT TO %s: %w", rcpt.Address, err)
 		}
 	}
 	w, err := c.Data()
 	if err != nil {
 		return fmt.Errorf("smtp DATA: %w", err)
 	}
-	if _, err := w.Write([]byte(b.String())); err != nil {
+	if _, err := w.Write(s.message(msg, to)); err != nil {
 		return fmt.Errorf("smtp write: %w", err)
 	}
 	if err := w.Close(); err != nil {
