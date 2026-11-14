@@ -410,3 +410,17 @@ channels:
 		}
 	}
 }
+
+func TestRunRejectsNonPositiveTimeout(t *testing.T) {
+	cfg := writeTestConfig(t, t.TempDir())
+	if err := run("-c", cfg, "-m", "hi", "--timeout", "-1s"); err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Errorf("negative --timeout should be rejected, got %v", err)
+	}
+	zero := filepath.Join(t.TempDir(), "noty.yaml")
+	if err := os.WriteFile(zero, []byte("defaults:\n  timeout: 0s\nchannels:\n  c:\n    type: exec\n    command: \"true\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("-c", zero, "-m", "hi", "--channel", "c"); err == nil || !strings.Contains(err.Error(), "timeout") {
+		t.Errorf("defaults.timeout 0s should be rejected, got %v", err)
+	}
+}

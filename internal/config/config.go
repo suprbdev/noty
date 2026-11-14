@@ -142,6 +142,9 @@ func expandEnv(n *yaml.Node, missing *[]string) {
 			n.Value = v
 			if n.Style == 0 {
 				n.Tag = ""
+				if v == "~" || strings.EqualFold(v, "null") {
+					n.Tag = "!!str"
+				}
 			}
 		}
 	}
@@ -214,7 +217,6 @@ func DefaultPaths() []string {
 	if env := os.Getenv("NOTY_CONFIG"); env != "" {
 		paths = append(paths, env)
 	}
-	paths = append(paths, "noty.yaml", "noty.yml")
 	if home, err := os.UserHomeDir(); err == nil {
 		paths = append(paths,
 			filepath.Join(home, ".config", "noty", "config.yaml"),
