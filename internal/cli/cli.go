@@ -103,13 +103,11 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 
 	// --- Message input: flag > piped stdin ---
 	msgText := *message
-	if msgText == "" {
-		if st, err := stdin.Stat(); err == nil && (st.Mode()&os.ModeCharDevice) == 0 {
-			raw, err := io.ReadAll(stdin)
-			if err != nil {
-				return fmt.Errorf("read stdin: %w", err)
-			}
-			msgText = strings.TrimRight(string(raw), "\n")
+	explicit := false
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "message" || f.Name == "m" })
+	if !explicit {
+		if msgText, err = readStdin(stdin); err != nil {
+			return err
 		}
 	}
 
@@ -227,6 +225,27 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		return fmt.Errorf("failed channels: %v", failed)
 	}
 	return nil
+}
+
+// readStdin returns piped stdin text with trailing newlines removed. A nil or
+// unreadable stdin and the null device yield an empty message; an interactive
+// terminal is an error so a forgotten -m doesn't send a blank notification.
+func readStdin(stdin *os.File) (string, error) {
+	st, err := stdin.Stat()
+	if err != nil {
+		return "", nil
+	}
+	if st.Mode()&os.ModeCharDevice != 0 {
+		if null, err := os.Stat(os.DevNull); err == nil && os.SameFile(st, null) {
+			return "", nil
+		}
+		return "", errors.New("no message: pass -m or pipe text on stdin (-m '' sends an empty message)")
+	}
+	raw, err := io.ReadAll(stdin)
+	if err != nil {
+		return "", fmt.Errorf("read stdin: %w", err)
+	}
+	return strings.TrimRight(string(raw), "\n"), nil
 }
 
 func splitNonEmpty(s string) []string {

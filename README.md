@@ -50,7 +50,9 @@ See `noty.example.yaml` for a full example with eight channels.
 
 ## Message and template resolution
 
-Message text: `--message` flag, else piped stdin.
+Message text: `--message` flag, else piped stdin. With neither, noty refuses
+to run from an interactive terminal (`-m ''` sends an empty message);
+stdin of `/dev/null`, as under cron or systemd, is an empty message.
 
 Body: `--template FILE` flag → channel `body_template` (file) → channel
 `body` (inline) → raw message text.
