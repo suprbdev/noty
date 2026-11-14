@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -169,7 +170,19 @@ func randomID() string {
 	return hex.EncodeToString(id[:])
 }
 
-func (s *smtpSender) Send(ctx context.Context, msg Message) error {
+// smtpTemporary marks network errors and transient (4xx) SMTP replies as
+// retryable.
+func smtpTemporary(err error) error {
+	var te *textproto.Error
+	var ne net.Error
+	if errors.As(err, &te) && te.Code >= 400 && te.Code < 500 || errors.As(err, &ne) {
+		return Temporary(err)
+	}
+	return err
+}
+
+func (s *smtpSender) Send(ctx context.Context, msg Message) (err error) {
+	defer func() { err = smtpTemporary(err) }()
 	to, err := parseAddrs(s.recipients(msg))
 	if err != nil {
 		return fmt.Errorf("smtp: to: %w", err)

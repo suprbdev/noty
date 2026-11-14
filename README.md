@@ -95,7 +95,8 @@ optional variable use `index`, which yields `""` when the key is absent:
 -t, --template   body template file override
     --to         recipient override (repeatable)
 -v, --var        key=value template variable (repeatable)
-    --timeout    per-send timeout (default 30s or defaults.timeout)
+    --timeout    per-attempt send timeout (default 30s or defaults.timeout)
+    --retries    retry temporary failures N times (default: channel or defaults.retries)
     --dry-run    render and print what would be sent (secrets redacted)
     --list       list configured channels
     --verbose    verbose output
@@ -105,6 +106,11 @@ optional variable use `index`, which yields `""` when the key is absent:
 Fan-out channels are sent concurrently; output is reported in `--channel`
 order. Exit code is non-zero if any channel fails; failures on one channel
 don't stop the others.
+
+`retries` (under `defaults` or per channel; `--retries` overrides both,
+default 0) retries temporary failures: network errors, HTTP 429/5xx and
+SMTP 4xx replies. Backoff doubles from 1s up to 30s, and each attempt gets
+the full timeout. Exec channels are never retried.
 
 ## Adding a provider type
 
