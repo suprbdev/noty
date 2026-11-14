@@ -270,3 +270,40 @@ func TestRunMessageFromDevNull(t *testing.T) {
 		t.Errorf("body = %q, want %q", got, "[prod] ")
 	}
 }
+
+func TestRunFanOutIsConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	wait := func(self, other string) string {
+		return `["-c", "touch ` + dir + `/` + self + `; i=0; while [ ! -f ` + dir + `/` + other + ` ]; do i=$((i+1)); [ $i -gt 100 ] && exit 1; sleep 0.05; done"]`
+	}
+	cfg := `
+channels:
+  a:
+    type: exec
+    command: /bin/sh
+    args: ` + wait("a", "b") + `
+  b:
+    type: exec
+    command: /bin/sh
+    args: ` + wait("b", "a") + `
+`
+	path := filepath.Join(t.TempDir(), "noty.yaml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := run("-c", path, "-m", "hi", "--channel", "a,b", "--timeout", "10s"); err != nil {
+		t.Fatalf("channels did not run concurrently: %v", err)
+	}
+}
+
+func TestRunDryRunKeepsChannelOrder(t *testing.T) {
+	cfg := writeTestConfig(t, t.TempDir())
+	var out bytes.Buffer
+	if err := Run([]string{"-c", cfg, "-m", "hi", "--dry-run", "--channel", "other,main,failing"}, nil, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	o, m, f := strings.Index(out.String(), `"other"`), strings.Index(out.String(), `"main"`), strings.Index(out.String(), `"failing"`)
+	if o < 0 || o > m || m > f {
+		t.Errorf("dry-run output not in --channel order:\n%s", out.String())
+	}
+}
