@@ -94,7 +94,7 @@ type smtpSession struct {
 
 // fakeSMTP accepts one plaintext SMTP session on a loopback port and reports
 // the commands and DATA payload it received.
-func fakeSMTP(t *testing.T) (int, <-chan smtpSession) {
+func fakeSMTP(t *testing.T, dropAfterData bool) (int, <-chan smtpSession) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -127,6 +127,9 @@ func fakeSMTP(t *testing.T) (int, <-chan smtpSession) {
 				b, _ := tp.ReadDotBytes()
 				sess.data = string(b)
 				_ = tp.PrintfLine("250 queued")
+				if dropAfterData {
+					return
+				}
 			case "AUTH":
 				for _, prompt := range []string{"VXNlcm5hbWU6", "UGFzc3dvcmQ6"} {
 					_ = tp.PrintfLine("334 %s", prompt)
@@ -150,7 +153,7 @@ func fakeSMTP(t *testing.T) (int, <-chan smtpSession) {
 }
 
 func TestSMTPSend(t *testing.T) {
-	port, done := fakeSMTP(t)
+	port, done := fakeSMTP(t, false)
 	cfg := fmt.Sprintf(`type: smtp
 host: 127.0.0.1
 port: %d
@@ -215,7 +218,7 @@ bcc: [audit@example.com]
 }
 
 func TestSMTPAuthLogin(t *testing.T) {
-	port, done := fakeSMTP(t)
+	port, done := fakeSMTP(t, false)
 	cfg := fmt.Sprintf("type: smtp\nhost: 127.0.0.1\nport: %d\ntls: none\nauth: LOGIN\nusername: user@example.com\npassword: hunter2\nfrom: a@example.com\nto: [b@example.com]\n", port)
 	s, err := New("smtp", chanNode(t, cfg), &render.Renderer{})
 	if err != nil {
@@ -252,20 +255,40 @@ func TestLoginAuthRefusesPlaintext(t *testing.T) {
 }
 
 func TestSMTPTemporary(t *testing.T) {
-	if !IsTemporary(smtpTemporary(fmt.Errorf("rcpt: %w", &textproto.Error{Code: 451, Msg: "try later"}))) {
-		t.Error("4xx reply should be temporary")
+	for _, ambiguous := range []bool{false, true} {
+		if !IsTemporary(smtpTemporary(fmt.Errorf("rcpt: %w", &textproto.Error{Code: 451, Msg: "try later"}), ambiguous)) {
+			t.Error("4xx reply should be temporary")
+		}
 	}
-	if IsTemporary(smtpTemporary(&textproto.Error{Code: 550, Msg: "no such user"})) {
+	if IsTemporary(smtpTemporary(&textproto.Error{Code: 550, Msg: "no such user"}, false)) {
 		t.Error("5xx reply should be permanent")
 	}
-	if IsTemporary(smtpTemporary(errors.New("smtp: no recipients"))) {
+	if IsTemporary(smtpTemporary(errors.New("smtp: no recipients"), false)) {
 		t.Error("config errors should be permanent")
 	}
-	if smtpTemporary(nil) != nil {
+	if smtpTemporary(nil, false) != nil {
 		t.Error("nil must stay nil")
 	}
 	_, err := net.Dial("tcp", "127.0.0.1:1")
-	if err != nil && !IsTemporary(smtpTemporary(err)) {
+	if err != nil && !IsTemporary(smtpTemporary(err, false)) {
 		t.Errorf("network error should be temporary: %v", err)
 	}
+	if err != nil && IsTemporary(smtpTemporary(err, true)) {
+		t.Errorf("network error while DATA is acknowledged must not be retried: %v", err)
+	}
+}
+
+func TestSMTPQuitErrorAfterAcceptedData(t *testing.T) {
+	port, done := fakeSMTP(t, true)
+	cfg := fmt.Sprintf("type: smtp\nhost: 127.0.0.1\nport: %d\ntls: none\nfrom: a@example.com\nto: [b@example.com]\n", port)
+	s, err := New("smtp", chanNode(t, cfg), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := testMsg("x")
+	msg.To = nil
+	if err := s.Send(context.Background(), msg); err != nil {
+		t.Errorf("message was accepted; a failed QUIT must not fail (and retry) the send: %v", err)
+	}
+	<-done
 }

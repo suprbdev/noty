@@ -3,8 +3,10 @@ package provider
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -179,12 +181,25 @@ func (h *httpSender) Describe(msg Message) string {
 }
 
 func (h *httpSender) client() *http.Client {
-	if !h.cfg.InsecureSkipVerify {
-		return http.DefaultClient
+	tr := http.DefaultTransport
+	if h.cfg.InsecureSkipVerify {
+		t := http.DefaultTransport.(*http.Transport).Clone()
+		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+		tr = t
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: sameHostRedirect}
+}
+
+// sameHostRedirect follows redirects only within the original host: on
+// 307/308 Go re-sends the body and custom headers, which may carry secrets.
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("refusing redirect to another host (%s)", req.URL.Host)
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 func (h *httpSender) Send(ctx context.Context, msg Message) error {
@@ -196,7 +211,12 @@ func (h *httpSender) Send(ctx context.Context, msg Message) error {
 
 	resp, err := h.client().Do(req)
 	if err != nil {
-		return Temporary(fmt.Errorf("http request: %w", err))
+		err = fmt.Errorf("http request: %w", err)
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "dial" {
+			return Temporary(err)
+		}
+		return err
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -214,7 +234,8 @@ func (h *httpSender) Send(ctx context.Context, msg Message) error {
 	}
 	if !ok {
 		err := fmt.Errorf("http: unexpected status %d: %s", resp.StatusCode, truncate(string(respBody), 300))
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		switch resp.StatusCode {
+		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return Temporary(err)
 		}
 		return err

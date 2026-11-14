@@ -170,19 +170,21 @@ func randomID() string {
 	return hex.EncodeToString(id[:])
 }
 
-// smtpTemporary marks network errors and transient (4xx) SMTP replies as
-// retryable.
-func smtpTemporary(err error) error {
+// smtpTemporary marks transient (4xx) SMTP replies as retryable, and network
+// errors too unless they happened while the end of DATA was being
+// acknowledged, when the server may already have accepted the message.
+func smtpTemporary(err error, ambiguous bool) error {
 	var te *textproto.Error
 	var ne net.Error
-	if errors.As(err, &te) && te.Code >= 400 && te.Code < 500 || errors.As(err, &ne) {
+	if errors.As(err, &te) && te.Code >= 400 && te.Code < 500 || !ambiguous && errors.As(err, &ne) {
 		return Temporary(err)
 	}
 	return err
 }
 
 func (s *smtpSender) Send(ctx context.Context, msg Message) (err error) {
-	defer func() { err = smtpTemporary(err) }()
+	ambiguous := false
+	defer func() { err = smtpTemporary(err, ambiguous) }()
 	to, err := parseAddrs(s.recipients(msg))
 	if err != nil {
 		return fmt.Errorf("smtp: to: %w", err)
@@ -248,10 +250,12 @@ func (s *smtpSender) Send(ctx context.Context, msg Message) (err error) {
 	if _, err := w.Write(s.message(msg, to)); err != nil {
 		return fmt.Errorf("smtp write: %w", err)
 	}
+	ambiguous = true
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("smtp close data: %w", err)
 	}
-	return c.Quit()
+	_ = c.Quit()
+	return nil
 }
 
 // loginAuth implements the SMTP LOGIN mechanism. Like smtp.PlainAuth it

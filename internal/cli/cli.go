@@ -48,7 +48,7 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		subject  = fs.String("subject", "", "subject override")
 		tmplPath = fs.String("template", "", "body template file override (relative to template_dir or absolute)")
 		timeout  = fs.Duration("timeout", 0, "send timeout per attempt (default: defaults.timeout from config, else 30s)")
-		retries  = fs.Int("retries", 0, "retry temporary failures (network errors, HTTP 429/5xx, SMTP 4xx) up to N times (default: channel or defaults.retries)")
+		retries  = fs.Int("retries", 0, "retry temporary failures (connection failures, HTTP 429/502/503/504, SMTP 4xx) up to N times (default: channel or defaults.retries)")
 		dryRun   = fs.Bool("dry-run", false, "render everything and print what would be sent, without sending")
 		list     = fs.Bool("list", false, "list configured channels and exit")
 		verbose  = fs.Bool("verbose", false, "verbose output")
