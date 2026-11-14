@@ -10,7 +10,7 @@ permissions:
 env:
   # Path to the main package. Use "./cmd/<name>" if you keep a cmd/ layout.
   MAIN_PACKAGE: "."
-  GO_VERSION: "1.22"
+  GO_VERSION: "stable"
 
 jobs:
   binaries:
