@@ -1,6 +1,12 @@
 package provider
 
 import (
+	"context"
+	"fmt"
+	"io"
+	"mime/quotedprintable"
+	"net"
+	"net/textproto"
 	"strings"
 	"testing"
 
@@ -48,5 +54,147 @@ func TestSMTPRecipientOverride(t *testing.T) {
 	msg.To = nil
 	if out := s.Describe(msg); !strings.Contains(out, "config@example.com") {
 		t.Errorf("config recipients expected: %q", out)
+	}
+}
+
+func TestSMTPTLSValidation(t *testing.T) {
+	for _, mode := range []string{"ssl", "true", "starttls-please"} {
+		if _, err := New("smtp", chanNode(t, "type: smtp\nhost: h\nfrom: a@b.c\ntls: "+mode), &render.Renderer{}); err == nil {
+			t.Errorf("tls %q: expected error", mode)
+		}
+	}
+	s, err := New("smtp", chanNode(t, "type: smtp\nhost: h\nfrom: a@b.c\ntls: TLS"), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := s.Describe(testMsg("x")); !strings.Contains(out, "h:465 (tls)") {
+		t.Errorf("implicit TLS should default to port 465: %q", out)
+	}
+}
+
+func TestSMTPAddressValidation(t *testing.T) {
+	for _, cfg := range []string{
+		"type: smtp\nhost: h\nfrom: not-an-address",
+		"type: smtp\nhost: h\nfrom: a@b.c\ncc: [nope]",
+	} {
+		if _, err := New("smtp", chanNode(t, cfg), &render.Renderer{}); err == nil {
+			t.Errorf("expected error for %q", cfg)
+		}
+	}
+}
+
+type smtpSession struct {
+	cmds []string
+	data string
+}
+
+// fakeSMTP accepts one plaintext SMTP session on a loopback port and reports
+// the commands and DATA payload it received.
+func fakeSMTP(t *testing.T) (int, <-chan smtpSession) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	done := make(chan smtpSession, 1)
+	go func() {
+		var sess smtpSession
+		defer func() { done <- sess }()
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		tp := textproto.NewConn(conn)
+		_ = tp.PrintfLine("220 fake ESMTP")
+		for {
+			line, err := tp.ReadLine()
+			if err != nil {
+				return
+			}
+			sess.cmds = append(sess.cmds, line)
+			verb, _, _ := strings.Cut(line, " ")
+			switch strings.ToUpper(verb) {
+			case "EHLO", "HELO":
+				_ = tp.PrintfLine("250 fake")
+			case "DATA":
+				_ = tp.PrintfLine("354 go ahead")
+				b, _ := tp.ReadDotBytes()
+				sess.data = string(b)
+				_ = tp.PrintfLine("250 queued")
+			case "QUIT":
+				_ = tp.PrintfLine("221 bye")
+				return
+			default:
+				_ = tp.PrintfLine("250 ok")
+			}
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, done
+}
+
+func TestSMTPSend(t *testing.T) {
+	port, done := fakeSMTP(t)
+	cfg := fmt.Sprintf(`type: smtp
+host: 127.0.0.1
+port: %d
+tls: none
+from: "Alerts Bot <alerts@example.com>"
+to: ["Ops <ops@example.com>"]
+bcc: [audit@example.com]
+`, port)
+	s, err := New("smtp", chanNode(t, cfg), &render.Renderer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("x", 120) + "\nnaïve café"
+	msg := testMsg(body)
+	msg.To = nil
+	msg.Subject = "Ünïcode subject"
+	if err := s.Send(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	sess := <-done
+
+	for _, want := range []string{"MAIL FROM:<alerts@example.com>", "RCPT TO:<ops@example.com>", "RCPT TO:<audit@example.com>"} {
+		found := false
+		for _, c := range sess.cmds {
+			found = found || strings.HasPrefix(c, want)
+		}
+		if !found {
+			t.Errorf("missing envelope command %q in %q", want, sess.cmds)
+		}
+	}
+
+	head, encoded, ok := strings.Cut(strings.TrimSuffix(sess.data, "\n"), "\n\n")
+	if !ok {
+		t.Fatalf("no header/body separator in %q", sess.data)
+	}
+	for _, want := range []string{
+		"From: \"Alerts Bot\" <alerts@example.com>",
+		"To: \"Ops\" <ops@example.com>",
+		"Subject: =?utf-8?q?",
+		"Content-Transfer-Encoding: quoted-printable",
+		"Message-ID: <",
+	} {
+		if !strings.Contains(head, want) {
+			t.Errorf("headers missing %q:\n%s", want, head)
+		}
+	}
+	if strings.Contains(head, "audit@example.com") {
+		t.Error("bcc recipient leaked into headers")
+	}
+	for _, line := range strings.Split(encoded, "\n") {
+		if len(line) > 76 {
+			t.Errorf("encoded line exceeds 76 chars: %q", line)
+		}
+	}
+	decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(encoded)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ReplaceAll(string(decoded), "\r\n", "\n") != body {
+		t.Errorf("decoded body = %q, want %q", decoded, body)
 	}
 }
