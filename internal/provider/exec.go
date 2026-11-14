@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/suprbdev/noty/internal/render"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // execConfig runs a local command — the escape hatch for connection types

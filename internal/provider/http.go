@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/suprbdev/noty/internal/render"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // httpConfig is a generic HTTP sender. It covers webhooks (Slack, Discord,

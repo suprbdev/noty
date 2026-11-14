@@ -11,7 +11,7 @@ import (
 
 	"github.com/suprbdev/noty/internal/config"
 	"github.com/suprbdev/noty/internal/render"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // Message is the fully resolved notification handed to a provider.

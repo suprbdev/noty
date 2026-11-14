@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/suprbdev/noty/internal/render"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 // chanNode parses a YAML channel definition into the node form providers
