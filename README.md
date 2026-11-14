@@ -61,8 +61,10 @@ stdin of `/dev/null`, as under cron or systemd, is an empty message.
 Body: `--template FILE` flag → channel `body_template` (file) → channel
 `body` (inline) → raw message text.
 
-Subject: `--subject` flag → channel `subject_template` / `subject` →
-`defaults.subject` (also a template).
+Subject: the base subject is `--subject`, else `defaults.subject` (a
+template). A channel `subject_template` / `subject` renders with the base as
+`{{ .Subject }}` (e.g. `"[prod] {{ .Subject }}"`); without one the base is
+used as is.
 
 Template variables merge in order: global `vars` → channel `vars` →
 `--var key=value` flags (repeatable, later wins).
@@ -72,7 +74,7 @@ Template variables merge in order: global `vars` → channel `vars` →
 | Field | Meaning |
 |---|---|
 | `{{ .Message }}` | raw message text |
-| `{{ .Subject }}` | resolved subject |
+| `{{ .Subject }}` | resolved subject (the base subject inside a channel subject template) |
 | `{{ .To }}` | recipients from `--to` (`{{ index .To 0 }}` for the first) |
 | `{{ .Channel }}` | channel name |
 | `{{ .Vars.key }}` | merged variables |
