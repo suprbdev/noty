@@ -43,8 +43,12 @@ go build -o noty .
 
 ## Config resolution
 
-`--config PATH` → `$NOTY_CONFIG` → `./noty.yaml` →
-`~/.config/noty/config.yaml` → `/etc/noty/config.yaml`
+`--config PATH` → `$NOTY_CONFIG` → `~/.config/noty/config.yaml` (or
+`.yml`) → `/etc/noty/config.yaml`
+
+The current directory is never searched: a config can run `exec`
+commands, so a checked-out repo must not be able to supply one. Use
+`-c ./noty.yaml` for a project-local file.
 
 See `noty.example.yaml` for a full example with eight channels.
 

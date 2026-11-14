@@ -42,7 +42,7 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	fs.Usage = func() { usage(fs) }
 
 	var (
-		cfgPath  = fs.String("config", "", "config file path (env: NOTY_CONFIG; default: search noty.yaml, ~/.config/noty/config.yaml, /etc/noty/config.yaml)")
+		cfgPath  = fs.String("config", "", "config file path (env: NOTY_CONFIG; default: ~/.config/noty/config.yaml, then /etc/noty/config.yaml)")
 		channels = fs.String("channel", "", "channel name(s) to send through, comma-separated (default: defaults.channel from config)")
 		message  = fs.String("message", "", "message text (default: read from stdin when piped)")
 		subject  = fs.String("subject", "", "subject override")
@@ -139,6 +139,9 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			}
 			to = d
 		}
+	}
+	if to <= 0 {
+		return fmt.Errorf("timeout must be positive, got %v", to)
 	}
 
 	// --- Flag vars ---

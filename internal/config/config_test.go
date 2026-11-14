@@ -46,6 +46,7 @@ func TestLoadEnvValuesAreNotParsedAsYAML(t *testing.T) {
 	secret := `abc #123: x "y' &z *w`
 	t.Setenv("NOTY_TEST_SECRET", secret)
 	t.Setenv("NOTY_TEST_PORT", "2525")
+	t.Setenv("NOTY_TEST_NULL", "NULL")
 	path := writeConfig(t, `
 # comments may reference ${NOTY_TEST_DEFINITELY_UNSET}
 channels:
@@ -54,6 +55,7 @@ channels:
     plain: ${NOTY_TEST_SECRET}
     quoted: "${NOTY_TEST_SECRET}"
     port: ${NOTY_TEST_PORT}
+    nullish: ${NOTY_TEST_NULL}
 `)
 	cfg, err := Load(path)
 	if err != nil {
@@ -63,12 +65,16 @@ channels:
 		Plain  string `yaml:"plain"`
 		Quoted string `yaml:"quoted"`
 		Port   int    `yaml:"port"`
+		Null   string `yaml:"nullish"`
 	}
 	if err := cfg.Channels["c"].Raw.Decode(&got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Plain != secret || got.Quoted != secret {
 		t.Errorf("plain = %q, quoted = %q, want %q", got.Plain, got.Quoted, secret)
+	}
+	if got.Null != "NULL" {
+		t.Errorf("null = %q, want %q (env values must never decode as YAML null)", got.Null, "NULL")
 	}
 	if got.Port != 2525 {
 		t.Errorf("port = %d, want 2525 (plain scalars must keep resolving as YAML types)", got.Port)
@@ -198,5 +204,14 @@ func TestDiscover(t *testing.T) {
 	}
 	if got != path {
 		t.Errorf("Discover = %q, want %q", got, path)
+	}
+}
+
+func TestDefaultPathsSkipWorkingDirectory(t *testing.T) {
+	t.Setenv("NOTY_CONFIG", "")
+	for _, p := range DefaultPaths() {
+		if !filepath.IsAbs(p) {
+			t.Errorf("default search must not include working-directory path %q", p)
+		}
 	}
 }
