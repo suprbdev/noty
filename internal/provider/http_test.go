@@ -2,11 +2,14 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/suprbdev/noty/internal/render"
 )
@@ -290,7 +293,7 @@ func TestLooksLikeJSON(t *testing.T) {
 }
 
 func TestHTTPTemporaryErrors(t *testing.T) {
-	for status, want := range map[int]bool{503: true, 500: true, 429: true, 404: false, 400: false} {
+	for status, want := range map[int]bool{429: true, 502: true, 503: true, 504: true, 500: false, 404: false, 400: false} {
 		var cap capture
 		srv := serve(t, status, &cap)
 		s, _ := New("http", chanNode(t, "type: http\nurl: "+srv.URL), &render.Renderer{})
@@ -304,5 +307,56 @@ func TestHTTPTemporaryErrors(t *testing.T) {
 	s, _ := New("http", chanNode(t, "type: http\nurl: "+srv.URL), &render.Renderer{})
 	if err := s.Send(context.Background(), testMsg("x")); !IsTemporary(err) {
 		t.Errorf("connection failure should be temporary: %v", err)
+	}
+}
+
+func TestHTTPTimeoutIsNotTemporary(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s, _ := New("http", chanNode(t, "type: http\nurl: "+srv.URL), &render.Renderer{})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := s.Send(ctx, testMsg("x"))
+	if err == nil || IsTemporary(err) {
+		t.Errorf("a timeout after the request was sent must not be retried (may duplicate): %v", err)
+	}
+}
+
+func TestHTTPRedirects(t *testing.T) {
+	var other capture
+	otherSrv := serve(t, 200, &other)
+	var hops atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hops.Add(1)
+		switch r.URL.Path {
+		case "/away":
+			http.Redirect(w, r, otherSrv.URL+"/stolen", http.StatusTemporaryRedirect)
+		case "/move":
+			http.Redirect(w, r, "/here", http.StatusTemporaryRedirect)
+		default:
+			w.WriteHeader(200)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := "type: http\nurl: %s\nheaders:\n  X-Api-Key: secret\n"
+	s, _ := New("http", chanNode(t, fmt.Sprintf(cfg, srv.URL+"/away")), &render.Renderer{})
+	err := s.Send(context.Background(), testMsg("x"))
+	if err == nil || !strings.Contains(err.Error(), "another host") {
+		t.Errorf("cross-host redirect should be refused, got %v", err)
+	}
+	if other.method != "" {
+		t.Errorf("redirect target received the request (X-Api-Key=%q)", other.header.Get("X-Api-Key"))
+	}
+
+	hops.Store(0)
+	s, _ = New("http", chanNode(t, fmt.Sprintf(cfg, srv.URL+"/move")), &render.Renderer{})
+	if err := s.Send(context.Background(), testMsg("x")); err != nil || hops.Load() != 2 {
+		t.Errorf("same-host redirect should be followed: err=%v hops=%d", err, hops.Load())
 	}
 }

@@ -108,9 +108,12 @@ order. Exit code is non-zero if any channel fails; failures on one channel
 don't stop the others.
 
 `retries` (under `defaults` or per channel; `--retries` overrides both,
-default 0) retries temporary failures: network errors, HTTP 429/5xx and
-SMTP 4xx replies. Backoff doubles from 1s up to 30s, and each attempt gets
-the full timeout. Exec channels are never retried.
+default 0) retries failures where nothing was delivered: connection
+failures, HTTP 429/502/503/504 and SMTP 4xx replies. Timeouts after a request
+was sent, HTTP 500 and exec failures are never retried, so a retry cannot
+duplicate a notification. Backoff doubles from 1s up to 30s, and each
+attempt gets the full timeout. Cross-host HTTP redirects are refused, since
+they would forward headers and the body to another server.
 
 ## Adding a provider type
 
