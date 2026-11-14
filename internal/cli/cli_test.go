@@ -369,3 +369,44 @@ func TestRetryDelay(t *testing.T) {
 		}
 	}
 }
+
+func TestRunChannelSubjectWrapsBase(t *testing.T) {
+	outDir := t.TempDir()
+	cfg := `
+defaults:
+  subject: "default {{ .Channel }}"
+channels:
+  c:
+    type: exec
+    command: /bin/sh
+    args: ["-c", "cat > ` + outDir + `/c.out"]
+    subject: "[prod] {{ .Subject }}"
+    body: "{{ .Subject }}"
+  plain:
+    type: exec
+    command: /bin/sh
+    args: ["-c", "cat > ` + outDir + `/plain.out"]
+    body: "{{ .Subject }}"
+`
+	path := filepath.Join(t.TempDir(), "noty.yaml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		flags      []string
+		file, want string
+	}{
+		{[]string{"-s", "disk full", "--channel", "c"}, "c.out", "[prod] disk full"},
+		{[]string{"--channel", "c"}, "c.out", "[prod] default c"},
+		{[]string{"-s", "disk full", "--channel", "plain"}, "plain.out", "disk full"},
+		{[]string{"--channel", "plain"}, "plain.out", "default plain"},
+	}
+	for _, tc := range cases {
+		if err := run(append([]string{"-c", path, "-m", "x"}, tc.flags...)...); err != nil {
+			t.Fatal(err)
+		}
+		if got := readOut(t, filepath.Join(outDir, tc.file)); got != tc.want {
+			t.Errorf("%v: subject = %q, want %q", tc.flags, got, tc.want)
+		}
+	}
+}
