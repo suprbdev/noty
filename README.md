@@ -102,8 +102,9 @@ optional variable use `index`, which yields `""` when the key is absent:
     --version    print version and exit
 ```
 
-Exit code is non-zero if any channel fails; failures on one channel don't
-stop the others.
+Fan-out channels are sent concurrently; output is reported in `--channel`
+order. Exit code is non-zero if any channel fails; failures on one channel
+don't stop the others.
 
 ## Adding a provider type
 

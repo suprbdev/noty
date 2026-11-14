@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/suprbdev/noty/internal/config"
@@ -152,7 +153,7 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	hostname, _ := os.Hostname()
 	renderer := &render.Renderer{TemplateDir: cfg.TemplateDir}
 
-	send := func(name string) error {
+	send := func(name string) (string, error) {
 		ch := cfg.Channels[name]
 
 		// Merge vars: global < channel < flags.
@@ -179,7 +180,7 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			}
 			var err error
 			if subj, err = renderer.Resolve(ch.Common.SubjectTemplate, inline, "", data); err != nil {
-				return fmt.Errorf("subject: %w", err)
+				return "", fmt.Errorf("subject: %w", err)
 			}
 		}
 		data.Subject = subj
@@ -191,32 +192,49 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		}
 		body, err := renderer.Resolve(bodyTmpl, ch.Common.Body, msgText, data)
 		if err != nil {
-			return fmt.Errorf("body: %w", err)
+			return "", fmt.Errorf("body: %w", err)
 		}
 
 		sender, err := provider.New(ch.Type, ch.Raw, renderer)
 		if err != nil {
-			return err
+			return "", err
 		}
 
 		msg := provider.Message{Subject: subj, Body: body, To: toFlags, Data: data}
 
 		if *dryRun {
-			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, sender.Describe(msg))
-			return nil
+			return sender.Describe(msg), nil
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), to)
 		defer cancel()
-		return sender.Send(ctx, msg)
+		return "", sender.Send(ctx, msg)
 	}
 
+	type result struct {
+		desc string
+		err  error
+	}
+	results := make([]result, len(chNames))
+	var wg sync.WaitGroup
+	for i, name := range chNames {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i].desc, results[i].err = send(name)
+		}()
+	}
+	wg.Wait()
+
 	var failed []string
-	for _, name := range chNames {
-		if err := send(name); err != nil {
-			fmt.Fprintf(stderr, "channel %q: %v\n", name, err)
+	for i, name := range chNames {
+		switch r := results[i]; {
+		case r.err != nil:
+			fmt.Fprintf(stderr, "channel %q: %v\n", name, r.err)
 			failed = append(failed, name)
-		} else if *verbose && !*dryRun {
+		case *dryRun:
+			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, r.desc)
+		case *verbose:
 			fmt.Fprintf(stderr, "channel %q: sent\n", name)
 		}
 	}
