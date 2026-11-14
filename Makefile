@@ -18,8 +18,8 @@ build: ## Build the binary into bin/
 test: ## Run tests with the race detector
 	$(GO) test -race ./...
 
-lint: ## Run golangci-lint (falls back to go vet)
-	golangci-lint run ./... || $(GO) vet ./...
+lint: ## Run golangci-lint (falls back to go vet when not installed)
+	@if command -v golangci-lint >/dev/null 2>&1; then golangci-lint run ./...; else echo "golangci-lint not found; running go vet"; $(GO) vet ./...; fi
 
 # Verifies, tags, and pushes; the Release workflow (release.yaml) then builds
 # the binaries and publishes the GitHub release with generated notes.
