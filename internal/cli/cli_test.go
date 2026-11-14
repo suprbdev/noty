@@ -2,12 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func run(args ...string) error {
@@ -305,5 +310,62 @@ func TestRunDryRunKeepsChannelOrder(t *testing.T) {
 	o, m, f := strings.Index(out.String(), `"other"`), strings.Index(out.String(), `"main"`), strings.Index(out.String(), `"failing"`)
 	if o < 0 || o > m || m > f {
 		t.Errorf("dry-run output not in --channel order:\n%s", out.String())
+	}
+}
+
+func TestRunRetries(t *testing.T) {
+	orig := retryDelay
+	retryDelay = func(int) time.Duration { return 0 }
+	t.Cleanup(func() { retryDelay = orig })
+
+	cases := []struct {
+		name      string
+		defaults  string
+		channel   string
+		flags     []string
+		statuses  []int
+		wantHits  int32
+		wantError string
+	}{
+		{name: "defaults.retries recovers", defaults: "retries: 2", statuses: []int{503, 502, 200}, wantHits: 3},
+		{name: "gives up after retries", defaults: "retries: 1", statuses: []int{503, 503, 200}, wantHits: 2, wantError: "after 2 attempts"},
+		{name: "channel overrides defaults", defaults: "retries: 3", channel: "retries: 0", statuses: []int{503, 200}, wantHits: 1, wantError: "503"},
+		{name: "flag overrides channel", channel: "retries: 0", flags: []string{"--retries", "1"}, statuses: []int{429, 200}, wantHits: 2},
+		{name: "permanent errors not retried", defaults: "retries: 3", statuses: []int{404, 200}, wantHits: 1, wantError: "404"},
+		{name: "no retries by default", statuses: []int{503, 200}, wantHits: 1, wantError: "503"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				n := int(hits.Add(1))
+				w.WriteHeader(tc.statuses[min(n, len(tc.statuses))-1])
+			}))
+			t.Cleanup(srv.Close)
+			cfg := fmt.Sprintf("defaults:\n  channel: hook\n  %s\nchannels:\n  hook:\n    type: http\n    url: %s\n    %s\n", tc.defaults, srv.URL, tc.channel)
+			path := filepath.Join(t.TempDir(), "noty.yaml")
+			if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			err := Run(append([]string{"-c", path, "-m", "hi"}, tc.flags...), nil, io.Discard, &stderr)
+			if got := hits.Load(); got != tc.wantHits {
+				t.Errorf("requests = %d, want %d", got, tc.wantHits)
+			}
+			if tc.wantError == "" && err != nil {
+				t.Errorf("unexpected error: %v (%s)", err, stderr.String())
+			}
+			if tc.wantError != "" && !strings.Contains(stderr.String(), tc.wantError) {
+				t.Errorf("stderr %q does not mention %q (err %v)", stderr.String(), tc.wantError, err)
+			}
+		})
+	}
+}
+
+func TestRetryDelay(t *testing.T) {
+	for attempt, want := range map[int]time.Duration{1: time.Second, 2: 2 * time.Second, 3: 4 * time.Second, 6: 30 * time.Second, 60: 30 * time.Second} {
+		if got := retryDelay(attempt); got != want {
+			t.Errorf("retryDelay(%d) = %v, want %v", attempt, got, want)
+		}
 	}
 }

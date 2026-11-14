@@ -288,3 +288,21 @@ func TestLooksLikeJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPTemporaryErrors(t *testing.T) {
+	for status, want := range map[int]bool{503: true, 500: true, 429: true, 404: false, 400: false} {
+		var cap capture
+		srv := serve(t, status, &cap)
+		s, _ := New("http", chanNode(t, "type: http\nurl: "+srv.URL), &render.Renderer{})
+		if got := IsTemporary(s.Send(context.Background(), testMsg("x"))); got != want {
+			t.Errorf("status %d: IsTemporary = %v, want %v", status, got, want)
+		}
+	}
+	var cap capture
+	srv := serve(t, 200, &cap)
+	srv.Close()
+	s, _ := New("http", chanNode(t, "type: http\nurl: "+srv.URL), &render.Renderer{})
+	if err := s.Send(context.Background(), testMsg("x")); !IsTemporary(err) {
+		t.Errorf("connection failure should be temporary: %v", err)
+	}
+}

@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"mime/quotedprintable"
@@ -247,5 +248,24 @@ func TestLoginAuthRefusesPlaintext(t *testing.T) {
 	}
 	if _, _, err := a.Start(&smtp.ServerInfo{Name: "mail.example.com", TLS: true}); err != nil {
 		t.Errorf("LOGIN over TLS should start: %v", err)
+	}
+}
+
+func TestSMTPTemporary(t *testing.T) {
+	if !IsTemporary(smtpTemporary(fmt.Errorf("rcpt: %w", &textproto.Error{Code: 451, Msg: "try later"}))) {
+		t.Error("4xx reply should be temporary")
+	}
+	if IsTemporary(smtpTemporary(&textproto.Error{Code: 550, Msg: "no such user"})) {
+		t.Error("5xx reply should be permanent")
+	}
+	if IsTemporary(smtpTemporary(errors.New("smtp: no recipients"))) {
+		t.Error("config errors should be permanent")
+	}
+	if smtpTemporary(nil) != nil {
+		t.Error("nil must stay nil")
+	}
+	_, err := net.Dial("tcp", "127.0.0.1:1")
+	if err != nil && !IsTemporary(smtpTemporary(err)) {
+		t.Errorf("network error should be temporary: %v", err)
 	}
 }

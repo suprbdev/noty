@@ -196,7 +196,7 @@ func (h *httpSender) Send(ctx context.Context, msg Message) error {
 
 	resp, err := h.client().Do(req)
 	if err != nil {
-		return fmt.Errorf("http request: %w", err)
+		return Temporary(fmt.Errorf("http request: %w", err))
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
@@ -213,7 +213,11 @@ func (h *httpSender) Send(ctx context.Context, msg Message) error {
 		}
 	}
 	if !ok {
-		return fmt.Errorf("http: unexpected status %d: %s", resp.StatusCode, truncate(string(respBody), 300))
+		err := fmt.Errorf("http: unexpected status %d: %s", resp.StatusCode, truncate(string(respBody), 300))
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return Temporary(err)
+		}
+		return err
 	}
 	return nil
 }

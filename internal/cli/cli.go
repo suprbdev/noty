@@ -24,6 +24,12 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
+// retryDelay is the backoff before retry number attempt (1-based):
+// 1s, 2s, 4s, ... capped at 30s.
+var retryDelay = func(attempt int) time.Duration {
+	return min(time.Second<<min(attempt-1, 5), 30*time.Second)
+}
+
 // Version is printed by --version. main sets it from the build-time stamp.
 var Version = "dev"
 
@@ -41,7 +47,8 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		message  = fs.String("message", "", "message text (default: read from stdin when piped)")
 		subject  = fs.String("subject", "", "subject override")
 		tmplPath = fs.String("template", "", "body template file override (relative to template_dir or absolute)")
-		timeout  = fs.Duration("timeout", 0, "send timeout (default: defaults.timeout from config, else 30s)")
+		timeout  = fs.Duration("timeout", 0, "send timeout per attempt (default: defaults.timeout from config, else 30s)")
+		retries  = fs.Int("retries", 0, "retry temporary failures (network errors, HTTP 429/5xx, SMTP 4xx) up to N times (default: channel or defaults.retries)")
 		dryRun   = fs.Bool("dry-run", false, "render everything and print what would be sent, without sending")
 		list     = fs.Bool("list", false, "list configured channels and exit")
 		verbose  = fs.Bool("verbose", false, "verbose output")
@@ -104,9 +111,9 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 
 	// --- Message input: flag > piped stdin ---
 	msgText := *message
-	explicit := false
-	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "message" || f.Name == "m" })
-	if !explicit {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if !set["message"] && !set["m"] {
 		if msgText, err = readStdin(stdin); err != nil {
 			return err
 		}
@@ -206,9 +213,29 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			return sender.Describe(msg), nil
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), to)
-		defer cancel()
-		return "", sender.Send(ctx, msg)
+		maxRetries := cfg.Defaults.Retries
+		if ch.Common.Retries != nil {
+			maxRetries = *ch.Common.Retries
+		}
+		if set["retries"] {
+			maxRetries = *retries
+		}
+		if maxRetries < 0 {
+			return "", fmt.Errorf("retries must be >= 0, got %d", maxRetries)
+		}
+
+		for attempt := 1; ; attempt++ {
+			ctx, cancel := context.WithTimeout(context.Background(), to)
+			err = sender.Send(ctx, msg)
+			cancel()
+			if err == nil || attempt > maxRetries || !provider.IsTemporary(err) {
+				if err != nil && attempt > 1 {
+					err = fmt.Errorf("%w (after %d attempts)", err, attempt)
+				}
+				return "", err
+			}
+			time.Sleep(retryDelay(attempt))
+		}
 	}
 
 	type result struct {

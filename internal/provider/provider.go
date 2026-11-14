@@ -5,6 +5,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -21,10 +22,11 @@ type Message struct {
 	Data    render.Data // full template data, for providers that template more fields
 }
 
-// Sender sends a notification. Implementations must be safe to call once;
-// the CLI creates a fresh instance per invocation.
+// Sender sends a notification. The CLI creates a fresh instance per
+// invocation, and may call Send again on it to retry a Temporary failure.
 type Sender interface {
-	// Send delivers the message. Implementations should honor ctx cancellation.
+	// Send delivers the message. Implementations should honor ctx
+	// cancellation and wrap failures worth retrying with Temporary.
 	Send(ctx context.Context, msg Message) error
 	// Describe returns a human-readable summary used by --dry-run.
 	Describe(msg Message) string
@@ -71,4 +73,24 @@ func Decode(node *yaml.Node, kind string, cfg any) error {
 		return fmt.Errorf("%s config: %w", kind, err)
 	}
 	return nil
+}
+
+type temporaryError struct{ error }
+
+func (e temporaryError) Unwrap() error { return e.error }
+
+// Temporary marks err as retryable: the delivery failed in a way that may
+// succeed on a later attempt (network error, rate limit, server error).
+// A nil err stays nil.
+func Temporary(err error) error {
+	if err == nil {
+		return nil
+	}
+	return temporaryError{err}
+}
+
+// IsTemporary reports whether err, or an error it wraps, was marked by
+// Temporary.
+func IsTemporary(err error) bool {
+	return errors.As(err, new(temporaryError))
 }

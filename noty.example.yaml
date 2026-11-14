@@ -8,6 +8,7 @@ defaults:
   channel: slack          # used when --channel is not passed
   subject: "Notification from {{ .Hostname }}"
   timeout: 30s
+  retries: 0              # retry network errors, HTTP 429/5xx, SMTP 4xx
 
 # Global template variables, available as {{ .Vars.key }} in every template.
 vars:

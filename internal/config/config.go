@@ -38,6 +38,8 @@ type Defaults struct {
 	Channel string `yaml:"channel"`
 	Subject string `yaml:"subject"`
 	Timeout string `yaml:"timeout"`
+	// Retries is how many times a temporary send failure is retried.
+	Retries int `yaml:"retries"`
 }
 
 // Channel keeps the provider type plus the raw node for provider-specific
@@ -58,6 +60,7 @@ type CommonChannel struct {
 	SubjectTemplate string            `yaml:"subject_template"` // path to template file
 	Subject         string            `yaml:"subject"`          // inline template (alternative)
 	Vars            map[string]string `yaml:"vars"`             // per-channel vars, override globals
+	Retries         *int              `yaml:"retries"`          // overrides defaults.retries
 }
 
 // UnmarshalYAML captures both the decoded common fields and the raw node.
