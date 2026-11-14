@@ -31,6 +31,9 @@ type Config struct {
 
 	// Path is the file the config was loaded from (not part of YAML).
 	Path string `yaml:"-"`
+	// EnvValues maps each environment variable substituted into the config
+	// to its value, so output can mask secrets (not part of YAML).
+	EnvValues map[string]string `yaml:"-"`
 }
 
 // Defaults holds fallback values.
@@ -132,13 +135,19 @@ func CheckKeys(node *yaml.Node, structs ...any) error {
 // envPattern matches $$, ${VAR}, and ${VAR:-default}.
 var envPattern = regexp.MustCompile(`\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}`)
 
-// expandEnv replaces ${VAR} and ${VAR:-default} in every scalar of the
+// expander replaces ${VAR} and ${VAR:-default} in every scalar of the
 // parsed YAML tree, so values are never re-parsed as YAML. $$ escapes a
-// literal dollar sign. Unset variables without a default are collected into
-// missing so misconfigured secrets fail loudly instead of silently.
-func expandEnv(n *yaml.Node, missing *[]string) {
+// literal dollar sign. Unset variables without a default are collected in
+// missing so misconfigured secrets fail loudly instead of silently; values
+// taken from the environment are recorded in used.
+type expander struct {
+	missing []string
+	used    map[string]string
+}
+
+func (e *expander) node(n *yaml.Node) {
 	if n.Kind == yaml.ScalarNode {
-		if v := expandString(n.Value, missing); v != n.Value {
+		if v := e.expand(n.Value); v != n.Value {
 			n.Value = v
 			if n.Style == 0 {
 				n.Tag = ""
@@ -149,13 +158,11 @@ func expandEnv(n *yaml.Node, missing *[]string) {
 		}
 	}
 	for _, c := range n.Content {
-		expandEnv(c, missing)
+		e.node(c)
 	}
 }
 
-// expandString expands environment references in s, appending the names of
-// unset variables without a default to missing (each name once).
-func expandString(s string, missing *[]string) string {
+func (e *expander) expand(s string) string {
 	if !strings.Contains(s, "$") {
 		return s
 	}
@@ -166,13 +173,17 @@ func expandString(s string, missing *[]string) string {
 		groups := envPattern.FindStringSubmatch(m)
 		name, hasDefault, def := groups[1], groups[2] != "", groups[3]
 		if v, ok := os.LookupEnv(name); ok {
+			if e.used == nil {
+				e.used = map[string]string{}
+			}
+			e.used[name] = v
 			return v
 		}
 		if hasDefault {
 			return def
 		}
-		if !slices.Contains(*missing, name) {
-			*missing = append(*missing, name)
+		if !slices.Contains(e.missing, name) {
+			e.missing = append(e.missing, name)
 		}
 		return m
 	})
@@ -190,11 +201,12 @@ func Load(path string) (*Config, error) {
 	}
 	var cfg Config
 	if len(doc.Content) > 0 {
-		var missing []string
-		expandEnv(&doc, &missing)
-		if len(missing) > 0 {
-			return nil, fmt.Errorf("%s: environment variable(s) not set: %v (use ${VAR:-default} to allow a fallback)", path, missing)
+		var e expander
+		e.node(&doc)
+		if len(e.missing) > 0 {
+			return nil, fmt.Errorf("%s: environment variable(s) not set: %v (use ${VAR:-default} to allow a fallback)", path, e.missing)
 		}
+		cfg.EnvValues = e.used
 		if err := doc.Decode(&cfg); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}

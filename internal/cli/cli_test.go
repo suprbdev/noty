@@ -424,3 +424,44 @@ func TestRunRejectsNonPositiveTimeout(t *testing.T) {
 		t.Errorf("defaults.timeout 0s should be rejected, got %v", err)
 	}
 }
+
+func TestSecretMasker(t *testing.T) {
+	mask := secretMasker(map[string]string{"SHORT": "abc", "TOKEN": "s3cr3t", "LONG": "s3cr3t-and-more"})
+	got := mask("abc s3cr3t s3cr3t-and-more")
+	if want := "abc ${TOKEN} ${LONG}"; got != want {
+		t.Errorf("mask = %q, want %q", got, want)
+	}
+	if got := secretMasker(nil)("unchanged"); got != "unchanged" {
+		t.Errorf("empty masker changed input: %q", got)
+	}
+}
+
+func TestRunMasksEnvSecrets(t *testing.T) {
+	t.Setenv("NOTY_TEST_TOKEN", "tok-123456")
+	cfg := `
+channels:
+  hook:
+    type: http
+    url: http://127.0.0.1:1/hooks/${NOTY_TEST_TOKEN}
+  cmd:
+    type: exec
+    command: /bin/sh
+    args: ["-c", "echo $0; exit 1", "${NOTY_TEST_TOKEN}"]
+`
+	path := filepath.Join(t.TempDir(), "noty.yaml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := Run([]string{"-c", path, "-m", "hi", "--channel", "hook,cmd", "--dry-run"}, nil, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	_ = Run([]string{"-c", path, "-m", "hi", "--channel", "hook,cmd"}, nil, &stdout, &stderr)
+	out := stdout.String() + stderr.String()
+	if strings.Contains(out, "tok-123456") {
+		t.Errorf("secret leaked:\n%s", out)
+	}
+	if strings.Count(out, "${NOTY_TEST_TOKEN}") < 4 {
+		t.Errorf("expected masked references in dry-run and both errors:\n%s", out)
+	}
+}

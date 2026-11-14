@@ -162,6 +162,7 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 
 	hostname, _ := os.Hostname()
 	renderer := &render.Renderer{TemplateDir: cfg.TemplateDir}
+	mask := secretMasker(cfg.EnvValues)
 
 	send := func(name string) (string, error) {
 		ch := cfg.Channels[name]
@@ -261,10 +262,10 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	for i, name := range chNames {
 		switch r := results[i]; {
 		case r.err != nil:
-			fmt.Fprintf(stderr, "channel %q: %v\n", name, r.err)
+			fmt.Fprintf(stderr, "channel %q: %s\n", name, mask(r.err.Error()))
 			failed = append(failed, name)
 		case *dryRun:
-			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, r.desc)
+			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, mask(r.desc))
 		case *verbose:
 			fmt.Fprintf(stderr, "channel %q: sent\n", name)
 		}
@@ -274,6 +275,32 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		return fmt.Errorf("failed channels: %v", failed)
 	}
 	return nil
+}
+
+// secretMasker returns a function that replaces every value substituted
+// from the environment with its ${NAME} reference. Values shorter than four
+// bytes are left alone so common substrings aren't masked.
+func secretMasker(env map[string]string) func(string) string {
+	names := make([]string, 0, len(env))
+	for name, v := range env {
+		if len(v) >= 4 {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return func(s string) string { return s }
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if len(env[names[i]]) != len(env[names[j]]) {
+			return len(env[names[i]]) > len(env[names[j]])
+		}
+		return names[i] < names[j]
+	})
+	pairs := make([]string, 0, 2*len(names))
+	for _, name := range names {
+		pairs = append(pairs, env[name], "${"+name+"}")
+	}
+	return strings.NewReplacer(pairs...).Replace
 }
 
 // readStdin returns piped stdin text with trailing newlines removed. A nil or
