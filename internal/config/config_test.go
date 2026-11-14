@@ -31,12 +31,12 @@ func TestExpandString(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var missing []string
-			if got := expandString(tc.in, &missing); got != tc.want {
+			var e expander
+			if got := e.expand(tc.in); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
-			if !reflect.DeepEqual(missing, tc.missing) {
-				t.Errorf("missing = %v, want %v", missing, tc.missing)
+			if !reflect.DeepEqual(e.missing, tc.missing) {
+				t.Errorf("missing = %v, want %v", e.missing, tc.missing)
 			}
 		})
 	}
@@ -75,6 +75,10 @@ channels:
 	}
 	if got.Null != "NULL" {
 		t.Errorf("null = %q, want %q (env values must never decode as YAML null)", got.Null, "NULL")
+	}
+	want := map[string]string{"NOTY_TEST_SECRET": secret, "NOTY_TEST_PORT": "2525", "NOTY_TEST_NULL": "NULL"}
+	if !reflect.DeepEqual(cfg.EnvValues, want) {
+		t.Errorf("EnvValues = %v, want %v", cfg.EnvValues, want)
 	}
 	if got.Port != 2525 {
 		t.Errorf("port = %d, want 2525 (plain scalars must keep resolving as YAML types)", got.Port)

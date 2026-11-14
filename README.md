@@ -37,7 +37,9 @@ go build -o noty .
     stdin, args are templates.
 - **Secrets stay in the environment.** Use `${VAR}` anywhere in the config;
   loading fails loudly if a variable is unset. `${VAR:-default}` allows a
-  fallback, `$$` escapes a literal dollar.
+  fallback, `$$` escapes a literal dollar. `--dry-run` output and error
+  messages show every value taken from the environment as `${VAR}`, and
+  header/query/form fields named like credentials as `REDACTED`.
 - **Templates live outside the binary** as plain files (Go `text/template`
   syntax), resolved relative to `template_dir`, or inline in the config.
 
