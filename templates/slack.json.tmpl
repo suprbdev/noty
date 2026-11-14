@@ -1,9 +1,11 @@
+{{- $subject := replace (replace (replace .Subject "&" "&amp;") "<" "&lt;") ">" "&gt;" -}}
+{{- $message := replace (replace (replace .Message "&" "&amp;") "<" "&lt;") ">" "&gt;" -}}
 {
-  "text": {{ json (printf "*%s*\n%s" .Subject .Message) }},
+  "text": {{ json (printf "*%s*\n%s" $subject $message) }},
   "blocks": [
     {
       "type": "section",
-      "text": { "type": "mrkdwn", "text": {{ json (printf "*%s*\n%s" .Subject .Message) }} }
+      "text": { "type": "mrkdwn", "text": {{ json (printf "*%s*\n%s" $subject $message) }} }
     },
     {
       "type": "context",
