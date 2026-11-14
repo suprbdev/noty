@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"strings"
@@ -144,27 +145,23 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		flagVars[k] = v
 	}
 
+	for _, name := range chNames {
+		if _, ok := cfg.Channels[name]; !ok {
+			return fmt.Errorf("unknown channel %q (run --list to see channels)", name)
+		}
+	}
+
 	hostname, _ := os.Hostname()
 	renderer := &render.Renderer{TemplateDir: cfg.TemplateDir}
 
-	var failed []string
-	for _, name := range chNames {
-		ch, ok := cfg.Channels[name]
-		if !ok {
-			return fmt.Errorf("unknown channel %q (run --list to see channels)", name)
-		}
+	send := func(name string) error {
+		ch := cfg.Channels[name]
 
 		// Merge vars: global < channel < flags.
 		vars := map[string]string{}
-		for k, v := range cfg.Vars {
-			vars[k] = v
-		}
-		for k, v := range ch.Common.Vars {
-			vars[k] = v
-		}
-		for k, v := range flagVars {
-			vars[k] = v
-		}
+		maps.Copy(vars, cfg.Vars)
+		maps.Copy(vars, ch.Common.Vars)
+		maps.Copy(vars, flagVars)
 
 		data := render.Data{
 			Message:  msgText,
@@ -182,9 +179,9 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			if ch.Common.SubjectTemplate == "" && inline == "" {
 				inline = cfg.Defaults.Subject // defaults.subject is a template too
 			}
-			subj, err = renderer.Resolve(ch.Common.SubjectTemplate, inline, "", data)
-			if err != nil {
-				return fmt.Errorf("channel %q subject: %w", name, err)
+			var err error
+			if subj, err = renderer.Resolve(ch.Common.SubjectTemplate, inline, "", data); err != nil {
+				return fmt.Errorf("subject: %w", err)
 			}
 		}
 		data.Subject = subj
@@ -196,30 +193,32 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		}
 		body, err := renderer.Resolve(bodyTmpl, ch.Common.Body, msgText, data)
 		if err != nil {
-			return fmt.Errorf("channel %q body: %w", name, err)
+			return fmt.Errorf("body: %w", err)
 		}
 
 		sender, err := provider.New(ch.Type, ch.Raw, renderer)
 		if err != nil {
-			return fmt.Errorf("channel %q: %w", name, err)
+			return err
 		}
 
 		msg := provider.Message{Subject: subj, Body: body, To: toFlags, Data: data}
 
 		if *dryRun {
 			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, sender.Describe(msg))
-			continue
+			return nil
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), to)
-		err = sender.Send(ctx, msg)
-		cancel()
-		if err != nil {
+		defer cancel()
+		return sender.Send(ctx, msg)
+	}
+
+	var failed []string
+	for _, name := range chNames {
+		if err := send(name); err != nil {
 			fmt.Fprintf(stderr, "channel %q: %v\n", name, err)
 			failed = append(failed, name)
-			continue
-		}
-		if *verbose {
+		} else if *verbose && !*dryRun {
 			fmt.Fprintf(stderr, "channel %q: sent\n", name)
 		}
 	}
