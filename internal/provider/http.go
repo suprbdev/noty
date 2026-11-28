@@ -45,12 +45,13 @@ type httpConfig struct {
 }
 
 type httpSender struct {
-	cfg httpConfig
-	r   *render.Renderer
+	cfg  httpConfig
+	r    *render.Renderer
+	base *http.Client
 }
 
 func init() {
-	Register("http", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
+	Register("http", func(node *yaml.Node, deps Deps) (Sender, error) {
 		var cfg httpConfig
 		if err := Decode(node, "http", &cfg); err != nil {
 			return nil, err
@@ -61,7 +62,7 @@ func init() {
 		if cfg.Method == "" {
 			cfg.Method = http.MethodPost
 		}
-		return &httpSender{cfg: cfg, r: r}, nil
+		return &httpSender{cfg: cfg, r: deps.Renderer, base: deps.HTTPClient}, nil
 	})
 }
 
@@ -180,14 +181,30 @@ func (h *httpSender) Describe(msg Message) (string, error) {
 		req.Method, u.Redacted(), strings.Join(hdrs, "; "), truncate(body, 500)), nil
 }
 
+// client returns the client for one request: the configured base client
+// (or a default one) with the same-host redirect policy, and certificate
+// verification disabled for insecure_skip_verify when its transport is an
+// *http.Transport.
 func (h *httpSender) client() *http.Client {
-	tr := http.DefaultTransport
-	if h.cfg.InsecureSkipVerify {
-		t := http.DefaultTransport.(*http.Transport).Clone()
-		t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	var c http.Client
+	if h.base != nil {
+		c = *h.base
+	}
+	tr := c.Transport
+	if tr == nil {
+		tr = http.DefaultTransport
+	}
+	if t, ok := tr.(*http.Transport); ok && h.cfg.InsecureSkipVerify {
+		t = t.Clone()
+		if t.TLSClientConfig == nil {
+			t.TLSClientConfig = &tls.Config{}
+		}
+		t.TLSClientConfig.InsecureSkipVerify = true
 		tr = t
 	}
-	return &http.Client{Transport: tr, CheckRedirect: sameHostRedirect}
+	c.Transport = tr
+	c.CheckRedirect = sameHostRedirect
+	return &c
 }
 
 // sameHostRedirect follows redirects only within the original host and

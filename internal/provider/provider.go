@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"sort"
 
 	"github.com/suprbdev/noty/internal/config"
@@ -34,9 +36,39 @@ type Sender interface {
 	Describe(msg Message) (string, error)
 }
 
-// Factory builds a Sender from the channel's raw YAML node. The renderer is
-// provided so providers can template their own fields (URLs, payloads, args).
-type Factory func(node *yaml.Node, r *render.Renderer) (Sender, error)
+// Factory builds a Sender from the channel's raw YAML node. The renderer in
+// deps is provided so providers can template their own fields (URLs,
+// payloads, args).
+type Factory func(node *yaml.Node, deps Deps) (Sender, error)
+
+// Deps carries what a Sender needs from its environment.
+type Deps struct {
+	// Renderer renders the provider's templated fields.
+	Renderer *render.Renderer
+	// HTTPClient, if set, supplies the transport, cookie jar, and timeout
+	// for http channels. Redirects always follow the http provider's
+	// same-host policy.
+	HTTPClient *http.Client
+	// Runner, if set, runs exec channel commands instead of os/exec.
+	Runner Runner
+}
+
+// Command is a process an exec channel asks to run.
+type Command struct {
+	// Path is the configured command name or path.
+	Path string
+	// Args are the rendered arguments, not including the command itself.
+	Args []string
+	// Env is the full environment: the process environment plus the
+	// channel's rendered env entries, as KEY=value.
+	Env []string
+	// Stdin is the rendered body, or nil when stdin_body is false.
+	Stdin io.Reader
+}
+
+// Runner runs cmd and returns its combined stdout and stderr. It should
+// stop the command when ctx is done.
+type Runner func(ctx context.Context, cmd Command) ([]byte, error)
 
 var registry = map[string]Factory{}
 
@@ -45,13 +77,19 @@ func Register(typeName string, f Factory) {
 	registry[typeName] = f
 }
 
-// New builds a Sender for the given provider type.
+// New builds a Sender for the given provider type with default
+// dependencies and renderer r.
 func New(typeName string, node *yaml.Node, r *render.Renderer) (Sender, error) {
+	return NewWithDeps(typeName, node, Deps{Renderer: r})
+}
+
+// NewWithDeps builds a Sender for the given provider type.
+func NewWithDeps(typeName string, node *yaml.Node, deps Deps) (Sender, error) {
 	f, ok := registry[typeName]
 	if !ok {
 		return nil, fmt.Errorf("unknown provider type %q (available: %v)", typeName, Types())
 	}
-	return f(node, r)
+	return f(node, deps)
 }
 
 // Types lists registered provider types, sorted.

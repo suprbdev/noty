@@ -29,7 +29,8 @@ type Config struct {
 	// provider-specific and decoded by the provider itself.
 	Channels map[string]Channel `yaml:"channels"`
 
-	// Path is the file the config was loaded from (not part of YAML).
+	// Path is the file the config was loaded from, empty when it was parsed
+	// from data (not part of YAML).
 	Path string `yaml:"-"`
 	// EnvValues maps each environment variable substituted into the config
 	// to its value, so output can mask secrets (not part of YAML).
@@ -161,8 +162,10 @@ var envPattern = regexp.MustCompile(`\$\$|\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*)
 // parsed YAML tree, so values are never re-parsed as YAML. $$ escapes a
 // literal dollar sign. Unset variables without a default are collected in
 // missing so misconfigured secrets fail loudly instead of silently; values
-// taken from the environment are recorded in used.
+// taken from the environment are recorded in used. A nil lookup reads the
+// process environment.
 type expander struct {
+	lookup  func(string) (string, bool)
 	missing []string
 	used    map[string]string
 }
@@ -194,7 +197,11 @@ func (e *expander) expand(s string) string {
 		}
 		groups := envPattern.FindStringSubmatch(m)
 		name, hasDefault, def := groups[1], groups[2] != "", groups[3]
-		if v, ok := os.LookupEnv(name); ok {
+		lookup := e.lookup
+		if lookup == nil {
+			lookup = os.LookupEnv
+		}
+		if v, ok := lookup(name); ok {
 			if e.used == nil {
 				e.used = map[string]string{}
 			}
@@ -217,20 +224,33 @@ func Load(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Parse(raw, path, nil)
+}
+
+// Parse parses and env-expands raw config data. path is the file the data
+// came from: it prefixes errors and anchors a relative template_dir. With an
+// empty path errors are prefixed with "config" and template paths resolve
+// against the working directory. lookup resolves ${VAR} references; nil
+// means os.LookupEnv.
+func Parse(raw []byte, path string, lookup func(string) (string, bool)) (*Config, error) {
+	name := path
+	if name == "" {
+		name = "config"
+	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
 	var cfg Config
 	if len(doc.Content) > 0 {
-		var e expander
+		e := expander{lookup: lookup}
 		e.node(&doc)
 		if len(e.missing) > 0 {
-			return nil, fmt.Errorf("%s: environment variable(s) not set: %v (use ${VAR:-default} to allow a fallback)", path, e.missing)
+			return nil, fmt.Errorf("%s: environment variable(s) not set: %v (use ${VAR:-default} to allow a fallback)", name, e.missing)
 		}
 		cfg.EnvValues = e.used
 		if err := doc.Decode(&cfg); err != nil {
-			return nil, fmt.Errorf("%s: %w", path, err)
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
 	cfg.Path = path
@@ -240,7 +260,7 @@ func Load(path string) (*Config, error) {
 		cfg.TemplateDir = filepath.Join(filepath.Dir(path), cfg.TemplateDir)
 	}
 	if len(cfg.Channels) == 0 {
-		return nil, fmt.Errorf("%s: no channels defined", path)
+		return nil, fmt.Errorf("%s: no channels defined", name)
 	}
 	return &cfg, nil
 }

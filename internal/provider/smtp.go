@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/suprbdev/noty/internal/render"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -51,7 +50,7 @@ type smtpSender struct {
 }
 
 func init() {
-	Register("smtp", func(node *yaml.Node, _ *render.Renderer) (Sender, error) {
+	Register("smtp", func(node *yaml.Node, _ Deps) (Sender, error) {
 		var cfg smtpConfig
 		if err := Decode(node, "smtp", &cfg); err != nil {
 			return nil, err

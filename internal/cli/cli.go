@@ -1,4 +1,4 @@
-// Package cli wires flags, stdin, config, templates, and providers together.
+// Package cli maps flags and stdin onto the notify package.
 package cli
 
 import (
@@ -7,17 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
-	"net/url"
 	"os"
-	"sort"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/suprbdev/noty/internal/config"
 	"github.com/suprbdev/noty/internal/provider"
-	"github.com/suprbdev/noty/internal/render"
+	"github.com/suprbdev/noty/notify"
 )
 
 type multiFlag []string
@@ -27,9 +22,7 @@ func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
 // retryDelay is the backoff before retry number attempt (1-based):
 // 1s, 2s, 4s, ... capped at 30s.
-var retryDelay = func(attempt int) time.Duration {
-	return min(time.Second<<min(attempt-1, 5), 30*time.Second)
-}
+var retryDelay = notify.DefaultBackoff
 
 // Version is printed by --version. main sets it from the build-time stamp.
 var Version = "dev"
@@ -86,26 +79,21 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 			return err
 		}
 	}
-	cfg, err := config.Load(path)
+	cfg, err := notify.Load(path)
 	if err != nil {
 		return err
 	}
 	if *verbose {
-		fmt.Fprintf(stderr, "config: %s\n", cfg.Path)
+		fmt.Fprintf(stderr, "config: %s\n", cfg.Path())
 	}
 
 	if *list {
-		names := make([]string, 0, len(cfg.Channels))
-		for name := range cfg.Channels {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
+		for _, ch := range cfg.Channels() {
 			def := ""
-			if name == cfg.Defaults.Channel {
+			if ch.Default {
 				def = " (default)"
 			}
-			fmt.Fprintf(stdout, "%-20s type=%s%s\n", name, cfg.Channels[name].Type, def)
+			fmt.Fprintf(stdout, "%-20s type=%s%s\n", ch.Name, ch.Type, def)
 		}
 		return nil
 	}
@@ -120,29 +108,18 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		}
 	}
 
-	// --- Channels ---
 	chNames := splitNonEmpty(*channels)
-	if len(chNames) == 0 {
-		if cfg.Defaults.Channel == "" {
-			return fmt.Errorf("no channel specified: pass --channel or set defaults.channel in %s", cfg.Path)
-		}
-		chNames = []string{cfg.Defaults.Channel}
+	if len(chNames) == 0 && cfg.DefaultChannel() == "" {
+		return fmt.Errorf("no channel specified: pass --channel or set defaults.channel in %s", cfg.Path())
 	}
 
-	// --- Timeout ---
-	to := *timeout
-	if to == 0 {
-		to = 30 * time.Second
-		if cfg.Defaults.Timeout != "" {
-			d, err := time.ParseDuration(cfg.Defaults.Timeout)
-			if err != nil {
-				return fmt.Errorf("defaults.timeout: %w", err)
-			}
-			to = d
-		}
+	opts := []notify.Option{notify.WithTimeout(*timeout), notify.WithBackoff(retryDelay)}
+	if set["retries"] {
+		opts = append(opts, notify.WithRetries(*retries))
 	}
-	if to <= 0 {
-		return fmt.Errorf("timeout must be positive, got %v", to)
+	client, err := notify.New(cfg, opts...)
+	if err != nil {
+		return err
 	}
 
 	// --- Flag vars ---
@@ -155,158 +132,38 @@ func Run(args []string, stdin *os.File, stdout, stderr io.Writer) error {
 		flagVars[k] = v
 	}
 
-	for _, name := range chNames {
-		if _, ok := cfg.Channels[name]; !ok {
-			return fmt.Errorf("unknown channel %q (run --list to see channels)", name)
+	res, err := client.Send(context.Background(), notify.Message{
+		Channels: chNames,
+		To:       toFlags,
+		Subject:  *subject,
+		Text:     msgText,
+		Template: *tmplPath,
+		Vars:     flagVars,
+		DryRun:   *dryRun,
+	})
+	var sendErr *notify.SendError
+	if err != nil && !errors.As(err, &sendErr) {
+		if errors.Is(err, notify.ErrUnknownChannel) {
+			return fmt.Errorf("%w (run --list to see channels)", err)
 		}
+		return err
 	}
 
-	hostname, _ := os.Hostname()
-	renderer := &render.Renderer{TemplateDir: cfg.TemplateDir}
-	mask := secretMasker(cfg.EnvValues)
-
-	send := func(name string) (string, error) {
-		ch := cfg.Channels[name]
-
-		// Merge vars: global < channel < flags.
-		vars := map[string]string{}
-		maps.Copy(vars, cfg.Vars)
-		maps.Copy(vars, ch.Common.Vars)
-		maps.Copy(vars, flagVars)
-
-		data := render.Data{
-			Message:  msgText,
-			To:       toFlags,
-			Channel:  name,
-			Vars:     vars,
-			Now:      time.Now(),
-			Hostname: hostname,
-		}
-
-		// Subject: base (flag > defaults.subject), wrapped by the channel template/inline.
-		base := *subject
-		if base == "" {
-			var err error
-			if base, err = renderer.Resolve("", cfg.Defaults.Subject, "", data); err != nil {
-				return "", fmt.Errorf("defaults.subject: %w", err)
-			}
-		}
-		data.Subject = base
-		subj, err := renderer.Resolve(ch.Common.SubjectTemplate, ch.Common.Subject, base, data)
-		if err != nil {
-			return "", fmt.Errorf("subject: %w", err)
-		}
-		data.Subject = subj
-
-		// Body: --template flag > channel body_template > channel inline body > raw message.
-		bodyTmpl := *tmplPath
-		if bodyTmpl == "" {
-			bodyTmpl = ch.Common.BodyTemplate
-		}
-		body, err := renderer.Resolve(bodyTmpl, ch.Common.Body, msgText, data)
-		if err != nil {
-			return "", fmt.Errorf("body: %w", err)
-		}
-
-		sender, err := provider.New(ch.Type, ch.Raw, renderer)
-		if err != nil {
-			return "", err
-		}
-
-		msg := provider.Message{Subject: subj, Body: body, To: toFlags, Data: data}
-
-		maxRetries := cfg.Defaults.Retries
-		if ch.Common.Retries != nil {
-			maxRetries = *ch.Common.Retries
-		}
-		if set["retries"] {
-			maxRetries = *retries
-		}
-		if maxRetries < 0 {
-			return "", fmt.Errorf("retries must be >= 0, got %d", maxRetries)
-		}
-
-		if *dryRun {
-			return sender.Describe(msg)
-		}
-
-		for attempt := 1; ; attempt++ {
-			ctx, cancel := context.WithTimeout(context.Background(), to)
-			err = sender.Send(ctx, msg)
-			cancel()
-			if err == nil || attempt > maxRetries || !provider.IsTemporary(err) {
-				if err != nil && attempt > 1 {
-					err = fmt.Errorf("%w (after %d attempts)", err, attempt)
-				}
-				return "", err
-			}
-			time.Sleep(retryDelay(attempt))
-		}
-	}
-
-	type result struct {
-		desc string
-		err  error
-	}
-	results := make([]result, len(chNames))
-	var wg sync.WaitGroup
-	for i, name := range chNames {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i].desc, results[i].err = send(name)
-		}()
-	}
-	wg.Wait()
-
-	var failed []string
-	for i, name := range chNames {
-		switch r := results[i]; {
-		case r.err != nil:
-			fmt.Fprintf(stderr, "channel %q: %s\n", name, mask(r.err.Error()))
-			failed = append(failed, name)
+	for _, r := range res.Channels {
+		switch {
+		case r.Err != nil:
+			fmt.Fprintf(stderr, "channel %q: %s\n", r.Channel, r.Err)
 		case *dryRun:
-			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", name, mask(r.desc))
+			fmt.Fprintf(stdout, "[dry-run] channel %q:\n  %s\n", r.Channel, r.Description)
 		case *verbose:
-			fmt.Fprintf(stderr, "channel %q: sent\n", name)
+			fmt.Fprintf(stderr, "channel %q: sent\n", r.Channel)
 		}
 	}
 
-	if len(failed) > 0 {
+	if failed := res.Failed(); len(failed) > 0 {
 		return fmt.Errorf("failed channels: %v", failed)
 	}
 	return nil
-}
-
-// secretMasker returns a function that replaces every value substituted
-// from the environment, raw or URL query/path-escaped, with its ${NAME}
-// reference. Values shorter than four bytes are left alone so common
-// substrings aren't masked.
-func secretMasker(env map[string]string) func(string) string {
-	type pair struct{ old, ref string }
-	var pairs []pair
-	for name, v := range env {
-		if len(v) < 4 {
-			continue
-		}
-		for _, form := range []string{v, url.QueryEscape(v), url.PathEscape(v)} {
-			pairs = append(pairs, pair{form, "${" + name + "}"})
-		}
-	}
-	if len(pairs) == 0 {
-		return func(s string) string { return s }
-	}
-	sort.Slice(pairs, func(i, j int) bool {
-		if len(pairs[i].old) != len(pairs[j].old) {
-			return len(pairs[i].old) > len(pairs[j].old)
-		}
-		return pairs[i].old < pairs[j].old || pairs[i].old == pairs[j].old && pairs[i].ref < pairs[j].ref
-	})
-	args := make([]string, 0, 2*len(pairs))
-	for _, p := range pairs {
-		args = append(args, p.old, p.ref)
-	}
-	return strings.NewReplacer(args...).Replace
 }
 
 // readStdin returns piped stdin text with trailing newlines removed. A nil or
