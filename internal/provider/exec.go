@@ -33,10 +33,11 @@ const execWaitDelay = time.Second
 type execSender struct {
 	cfg execConfig
 	r   *render.Renderer
+	run Runner
 }
 
 func init() {
-	Register("exec", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
+	Register("exec", func(node *yaml.Node, deps Deps) (Sender, error) {
 		var cfg execConfig
 		if err := Decode(node, "exec", &cfg); err != nil {
 			return nil, err
@@ -44,7 +45,11 @@ func init() {
 		if cfg.Command == "" {
 			return nil, fmt.Errorf("exec: 'command' is required")
 		}
-		return &execSender{cfg: cfg, r: r}, nil
+		run := deps.Runner
+		if run == nil {
+			run = runCommand
+		}
+		return &execSender{cfg: cfg, r: deps.Renderer, run: run}, nil
 	})
 }
 
@@ -73,9 +78,7 @@ func (e *execSender) Send(ctx context.Context, msg Message) error {
 	if err != nil {
 		return fmt.Errorf("exec: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, e.cfg.Command, args...)
-	cmd.WaitDelay = execWaitDelay
-	cmd.Env = os.Environ()
+	cmd := Command{Path: e.cfg.Command, Args: args, Env: os.Environ()}
 	for k, v := range e.cfg.Env {
 		rv, err := e.r.RenderString("env."+k, v, msg.Data)
 		if err != nil {
@@ -86,12 +89,22 @@ func (e *execSender) Send(ctx context.Context, msg Message) error {
 	if e.cfg.StdinBody == nil || *e.cfg.StdinBody {
 		cmd.Stdin = strings.NewReader(msg.Body)
 	}
-	out, err := cmd.CombinedOutput()
-	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		err = nil
-	}
+	out, err := e.run(ctx, cmd)
 	if err != nil {
 		return fmt.Errorf("exec %s: %w: %s", e.cfg.Command, err, truncate(string(out), 300))
 	}
 	return nil
+}
+
+// runCommand is the default Runner, built on os/exec.
+func runCommand(ctx context.Context, c Command) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+	cmd.WaitDelay = execWaitDelay
+	cmd.Env = c.Env
+	cmd.Stdin = c.Stdin
+	out, err := cmd.CombinedOutput()
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
+	}
+	return out, err
 }

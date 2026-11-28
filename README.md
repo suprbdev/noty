@@ -126,6 +126,49 @@ up to 30s, and each attempt gets the full timeout. HTTP redirects to another
 host or from https to http are refused, since they would forward headers
 and the body.
 
+## Go package
+
+`github.com/suprbdev/noty/notify` sends notifications from a Go program
+with the same config format, templates, fan-out, retries and secret masking
+as the CLI (which is built on it):
+
+```
+go get github.com/suprbdev/noty@latest
+```
+
+```go
+cfg, err := notify.Load("/etc/myapp/noty.yaml") // or notify.Parse(data)
+if err != nil {
+    return err // errors.Is(err, notify.ErrInvalidConfig) for config problems
+}
+client, err := notify.New(cfg)
+if err != nil {
+    return err
+}
+res, err := client.Send(ctx, notify.Message{
+    Channels: []string{"slack", "email"}, // empty: defaults.channel
+    Subject:  "deploy finished",
+    Text:     "api v2.4 is live",          // {{ .Message }}
+    Vars:     map[string]string{"environment": "prod"},
+})
+var sendErr *notify.SendError
+if errors.As(err, &sendErr) {
+    // Some channels failed; the others were still attempted.
+    log.Printf("failed channels %v: %v", res.Failed(), err)
+}
+```
+
+`Message` also has `To` (recipient override), `Template` (body template
+file override) and `DryRun` (render and validate only; each
+`ChannelResult.Description` says what would be sent). `Send` returns
+`notify.ErrNoChannel` or an error wrapping `notify.ErrUnknownChannel`
+before sending anything when the channels can't be resolved.
+
+Options: `notify.WithLookupEnv` resolves `${VAR}` through your own lookup
+instead of the process environment (for `Load`/`Parse`); `WithHTTPClient`,
+`WithExecRunner` (fake or restrict `exec` channels), `WithTimeout`,
+`WithRetries`, `WithBackoff` and `WithClock` customise the client.
+
 ## Adding a provider type
 
 Implement the `Sender` interface and register a factory — nothing else
@@ -134,7 +177,7 @@ changes:
 ```go
 // internal/provider/carrierpigeon.go
 func init() {
-    Register("pigeon", func(node *yaml.Node, r *render.Renderer) (Sender, error) {
+    Register("pigeon", func(node *yaml.Node, deps Deps) (Sender, error) {
         var cfg pigeonConfig
         if err := Decode(node, "pigeon", &cfg); err != nil { return nil, err }
         return &pigeonSender{cfg}, nil
@@ -143,7 +186,8 @@ func init() {
 ```
 
 Each provider decodes its own YAML from the channel node, so new settings
-never touch the core config code. `Decode` rejects keys that are neither
+never touch the core config code. `deps.Renderer` templates the provider's
+own fields. `Decode` rejects keys that are neither
 provider fields nor common channel fields, so config typos fail loudly with
 a line number.
 
